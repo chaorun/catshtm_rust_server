@@ -82,7 +82,10 @@ scope for this intranet tool by design).
 ## Validation — 验证
 
 - 9 route/iter parity tests (tower `oneshot`; fixtures from `../catshtm-rs`)
-- 实测(V100 测试台,GitHub repo `chaorun/catshtm_rust_server` 部署前的
-  等价二进制):9 个 NAS 星表(约 80 亿行)逐表冒烟全部 200;
+- **Parallel `/catalogue` pipeline**: workers claim trixel chunks and drain in
+  order — byte stream matches the serial pipeline (equivalence test locked);
+  DB-host throughput (U.2 NVMe, 2.2 亿行 GSPC): hot 30" cone ≈ 530-660 req/s,
+  900" 46→96 MB/s, 3° 16→20 MB/s, 5° 37 MB responses 26→29 MB/s
+- 实测(本机 DB + V100 测试台):9 个 NAS 星表(约 80 亿行)逐表冒烟全部 200;
   GAIA q0 900″ 流式 CSV 与引擎输出**位级一致**;xmatch 3200/3200 multiset 全等;
-  1°/1.5° 六组 Python-fork 参考对拍全 PASS。
+  1°/1.5° 六组 Python-fork 参考对拍全 PASS;480+ 压测请求零错误
