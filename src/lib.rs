@@ -271,6 +271,7 @@ async fn catalogue(
     AxPath(name): AxPath<String>,
     Query(p): Query<CatalogueParams>,
 ) -> Result<Response, Response> {
+    let start = std::time::Instant::now();
     let lc = st
         .catalogs
         .get(&name)
@@ -478,6 +479,30 @@ async fn catalogue(
             if let Some(bytes) = chunks.get(&c) {
                 body.extend_from_slice(bytes);
             }
+        }
+
+        if std::env::var("CATA_TRACE").as_deref() == Ok("1") {
+            let s = catshtm::io::io_trace_stats();
+            let total_ms = start.elapsed().as_millis() as u64;
+            let explained = s.locate_ns / 1_000_000
+                + s.read_ns / 1_000_000
+                + s.decode_ns / 1_000_000
+                + s.open_ns / 1_000_000
+                + s.serialize_ns / 1_000_000;
+            let unexplained = total_ms.saturating_sub(explained);
+            eprintln!(
+                "[trace] query total={}ms hits={} chunk_done={} | open={}ms locate={}ms read={}ms decode={}ms serial={}ms datasets={} unexplained={}ms",
+                total_ms,
+                hits.len(),
+                chunks.len(),
+                s.open_ns / 1_000_000,
+                s.locate_ns / 1_000_000,
+                s.read_ns / 1_000_000,
+                s.decode_ns / 1_000_000,
+                s.serialize_ns / 1_000_000,
+                s.datasets,
+                unexplained,
+            );
         }
         Ok(body)
     });
