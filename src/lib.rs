@@ -502,7 +502,7 @@ async fn catalogue(
                 + s.serialize_ns / 1_000_000;
             let unexplained = total_ms.saturating_sub(explained);
             eprintln!(
-                "[trace] query total={}ms hits={} chunk_done={} | open={}ms locate={}ms read={}ms decode={}ms serial={}ms datasets={} unexplained={}ms",
+                "[trace] query total={}ms hits={} chunk_done={} | open={}ms locate={}ms read={}ms decode={}ms serial={}ms search={}ms cone={}ms take={}ms datasets={} unexplained={}ms",
                 total_ms,
                 hits.len(),
                 chunks.len(),
@@ -511,6 +511,9 @@ async fn catalogue(
                 s.read_ns / 1_000_000,
                 s.decode_ns / 1_000_000,
                 s.serialize_ns / 1_000_000,
+                s.search_ns / 1_000_000,
+                s.cone_filter_ns / 1_000_000,
+                s.take_rows_ns / 1_000_000,
                 s.datasets,
                 unexplained,
             );
