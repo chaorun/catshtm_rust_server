@@ -1,0 +1,49 @@
+# catshtm_server configuration example.
+# Start:  ./catshtm_server --config config.example.toml
+
+[service]
+listen = "127.0.0.1:8080"     # intranet-only tool: bind localhost by default
+max_results = -1              # -1 = no cap (scientific default); N >= 0 = row limit
+max_response_megabytes = -1   # -1 = no cap; N >= 0 = raw-body cap in SI MB (row-aligned)
+max_radius_deg = 5.0          # cap on the query radius (degrees)
+
+[[catalog]]
+name = "synth"
+root = "../fixtures/data"     # catalogs_dir
+# dir/base default to the catalog name
+
+[[catalog]]
+name = "gaiadr2"
+root = "/data/nas/Catalogues/catsHTM"
+dir = "GAIA/DR2"              # two-level subdirectory, as get_CatDir maps it
+base = "GAIADR2"
+
+[[catalog]]
+name = "gaiadr3"
+root = "/data/nas/Catalogues/catsHTM"
+
+[[catalog]]
+name = "gaiadr3_full"
+root = "/data/nas/Catalogues/catsHTM"
+
+[[catalog]]
+name = "gaiadr3gspc"
+root = "/data/nas/Catalogues/catsHTM"
+
+[[catalog]]
+name = "ps1"
+root = "/data/nas/Catalogues/catsHTM"
+
+[[catalog]]
+name = "ps1strm"
+root = "/data/nas/Catalogues/catsHTM"
+
+[[catalog]]
+name = "atlasrefcat2"
+root = "/data/nas/Catalogues/catsHTM"
+
+[[catalog]]
+name = "gaia_gspc"
+root = "/data/nas/Catalogues/catsHTM"
+dir = "GAIADR3GSPC"
+base = "GAIADR3GSPC"          # local-disk copies often use GAIAREF105 here

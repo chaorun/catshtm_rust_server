@@ -1,2 +1,88 @@
 # catshtm_rust_server
-Local Catalogue Server written by rust.
+
+HTTP service over [catsHTM](https://webhome.weizmann.ac.il/home/eofek/matlab/doc/catsHTM_Content.html)
+large catalogs (HDF5/HTM format): TOML-configured multi-catalog cone search,
+cross-matching, trixel access — **pure streaming CSV**, built on the `catshtm`
+rust crate.
+
+基于 [catsHTM](https://webhome.weizmann.ac.il/home/eofek/matlab/doc/catsHTM_Content.html)
+大数据表层(HDF5/HTM)的 HTTP 服务:由 TOML 配置声明多星表,提供锥检索、
+交叉匹配、trixel 读取——**纯流式 CSV**,构建于 `catshtm` rust crate 之上。
+
+## Install — 安装
+
+```sh
+cargo build --release
+# binary: target/release/catshtm_server        二进制:target/release/catshtm_server
+```
+
+Requires the rust toolchain and the sibling core checkout
+(`../catshtm-rs`, with its `fixtures/` used by the integration tests).
+
+需要 Rust 工具链与同级的 core 检出(`../catshtm-rs`,其 `fixtures/` 被集成测试使用)。
+
+## Configure — 配置(`server.toml`)
+
+```toml
+[service]
+listen = "127.0.0.1:8080"     # bind localhost by default  默认仅本机
+max_results = -1              # -1 = no cap (scientific default); N >= 0 = row limit
+                              # -1 = 不截断(科学默认);N >= 0 = 行数上限
+max_response_megabytes = -1   # -1 = no cap; N >= 0 = raw-body cap in SI MB (row-aligned)
+                              # -1 = 不截断;N >= 0 = 响应原始体积上限(SI MB,行边界对齐)
+max_radius_deg = 5.0          # cap on the query radius (degrees)  检索半径上限(度)
+
+[[catalog]]
+name = "gaia_gspc"
+root = "/data/nas/Catalogues/catsHTM"
+dir = "GAIADR3GSPC"           # optional; defaults to name  可选,默认=name
+base = "GAIADR3GSPC"          # optional; defaults to name  可选,默认=name
+```
+
+## Endpoints — 端点
+
+```sh
+./catshtm_server --config server.toml
+
+curl http://127.0.0.1:8080/healthz
+curl http://127.0.0.1:8080/catalogs
+curl "http://127.0.0.1:8080/catalogue/gaia_gspc?ra=0.1208&dec=0.000563&radius=0.25"
+#    ra/dec/radius default to degrees (units=arcsec|arcmin|deg|rad overrides)
+#    ra/dec/radius 默认十进制度(units=arcsec|arcmin|deg|rad 可覆盖)
+curl -X POST http://127.0.0.1:8080/xmatch \
+     -H 'content-type: application/json' \
+     -d '{"a":"synth","b":"synth2","radius":2.0,"units":"arcsec"}'
+```
+
+- Responses are **streaming chunked CSV**: a `#` query-comment line, the
+  **column-name row**, then data — directly readable by
+  `astropy.table.Table.read(..., format='csv')`.
+- 响应为**流式分块 CSV**:`#` 查询注释行、**列名行**,随后数据,
+  可被 `astropy.table.Table.read(..., format='csv')` 直接读取。
+- Truncation, if configured (`max_results` / `max_response_megabytes`),
+  cuts at a row boundary and emits `# truncated: <source>`; **-1 disables**.
+  若配置了截断,按行边界切开并输出 `# truncated: <source>` 注释;**-1 关闭**。
+- Data hosts without a Python workflow consume the service directly; the
+  `catshtm_query` CLI lives in the core repo's `examples/`.
+- 无 Python 工作流的数据宿主直接消费本服务;`catshtm_query` CLI 在
+  core 仓库 `examples/` 中。
+
+## Security — 安全
+
+Binds to localhost by default; all catalog paths come from the TOML
+whitelist; radius/limit caps return 422, malformed parameters 400, unknown
+catalogs 404; read-only file access; no credentials are stored or needed.
+For public exposure front it with a reverse proxy (authentication is out of
+scope for this intranet tool by design).
+
+默认仅绑定本机;星表路径全部来自 TOML 白名单;radius/limit 超限返回 422、
+参数非法 400、未知星表 404;文件只读打开;不存储任何凭据。若需公网暴露,
+请前置反向代理(本内网工具的设计不含鉴权)。
+
+## Validation — 验证
+
+- 9 route/iter parity tests (tower `oneshot`; fixtures from `../catshtm-rs`)
+- 实测(V100 测试台,GitHub repo `chaorun/catshtm_rust_server` 部署前的
+  等价二进制):9 个 NAS 星表(约 80 亿行)逐表冒烟全部 200;
+  GAIA q0 900″ 流式 CSV 与引擎输出**位级一致**;xmatch 3200/3200 multiset 全等;
+  1°/1.5° 六组 Python-fork 参考对拍全 PASS。

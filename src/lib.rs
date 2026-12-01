@@ -1,0 +1,562 @@
+//! `catshtm_server` library: TOML config parsing and the axum router, so
+//! tests can drive the routes without binding a port.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Path as AxPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+
+use catshtm::catalog::{AngleUnit, ConeSearchOptions};
+use catshtm::matmeta::ColMeta;
+use catshtm::xmatch::{self, XmatchOptions};
+
+/// TOML configuration root.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerConfig {
+    pub service: ServiceSection,
+    /// One entry per served catalog.
+    #[serde(default)]
+    pub catalog: Vec<CatalogEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServiceSection {
+    /// e.g. `"127.0.0.1:8080"`.
+    pub listen: String,
+    /// Cap on the rows a single query may return; **-1 = no cap** (the
+    /// scientific default), N >= 0 = hard row limit.  Only `limit` request
+    /// parameters are opt-in; per-row completion is the cut point.
+    #[serde(default = "default_negative_one")]
+    pub max_results: i64,
+    /// Cap on the raw (uncompressed) response size in **SI MB**
+    /// (N × 1_000_000 bytes); **-1 = no cap**.  Cuts at a row boundary, so
+    /// the actual body may exceed the cap by at most one (complete) row plus
+    /// the truncation comment line.  Only values -1 or >= 0 are accepted.
+    #[serde(default = "default_negative_one")]
+    pub max_response_megabytes: i64,
+    /// Cap on the query radius, in degrees (explicit deployment choice).
+    #[serde(default = "default_max_radius_deg")]
+    pub max_radius_deg: f64,
+}
+
+fn default_negative_one() -> i64 {
+    -1
+}
+
+fn default_max_radius_deg() -> f64 {
+    5.0
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CatalogEntry {
+    /// Short name used in URLs.
+    pub name: String,
+    /// Catalog root directory (the `catalogs_dir` of the Python API).
+    pub root: PathBuf,
+    /// On-disk subdirectory; defaults to `name`.
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// On-disk file-name prefix; defaults to `name`.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Load the index at startup (default: true).
+    #[serde(default = "default_true")]
+    pub preload_index: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+struct LoadedCatalog {
+    dir: String,
+    base: String,
+    index: Arc<catshtm::HtmIndex>,
+    meta: Arc<ColMeta>,
+}
+
+/// Run-time state shared by the routes.
+#[derive(Clone)]
+pub struct AppState {
+    cfg: Arc<ServerConfig>,
+    catalogs: Arc<HashMap<String, Arc<LoadedCatalog>>>,
+}
+
+/// Parse and validate a TOML config file.
+pub fn load_config(path: &Path) -> Result<ServerConfig, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    validate_config(toml::from_str(&text).map_err(|e| format!("parse config: {e}"))?)
+}
+
+/// Validate an in-memory config (used directly by tests).
+pub fn validate_config(mut cfg: ServerConfig) -> Result<ServerConfig, String> {
+    let mut seen = std::collections::HashSet::new();
+    if cfg.service.max_results == 0 {
+        return Err("max_results must be -1 or positive".into());
+    }
+    if cfg.service.max_results < -1 {
+        return Err(format!(
+            "max_results must be -1 or >= 0, got {}",
+            cfg.service.max_results
+        ));
+    }
+    if cfg.service.max_response_megabytes == 0 {
+        return Err("max_response_megabytes must be -1 or positive".into());
+    }
+    if cfg.service.max_response_megabytes < -1 {
+        return Err(format!(
+            "max_response_megabytes must be -1 or >= 0, got {}",
+            cfg.service.max_response_megabytes
+        ));
+    }
+    if cfg.service.max_radius_deg <= 0.0 {
+        return Err("max_radius_deg must be positive".into());
+    }
+    if cfg.service.listen.is_empty() {
+        return Err("listen must not be empty".into());
+    }
+    for entry in &mut cfg.catalog {
+        if !seen.insert(entry.name.clone()) {
+            return Err(format!("duplicate catalog name: {}", entry.name));
+        }
+        if !entry.root.exists() {
+            return Err(format!(
+                "catalog {}: root {} missing",
+                entry.name,
+                entry.root.display()
+            ));
+        }
+    }
+    Ok(cfg)
+}
+
+/// Load every configured catalog's index/metadata (called at startup).
+pub fn build_state(cfg: ServerConfig) -> Result<AppState, String> {
+    let mut catalogs = HashMap::new();
+    for entry in &cfg.catalog {
+        let cat = catshtm::Catalog::open_with_base(&entry.root, dir_of(entry), base_of(entry));
+        let index = cat
+            .index()
+            .map_err(|e| format!("catalog {}: index: {e}", entry.name))?;
+        let meta = cat
+            .colcell()
+            .map_err(|e| format!("catalog {}: colmeta: {e}", entry.name))?;
+        let n = index.len();
+        catalogs.insert(
+            entry.name.clone(),
+            Arc::new(LoadedCatalog {
+                dir: dir_of(entry).to_string(),
+                base: base_of(entry).to_string(),
+                index,
+                meta,
+            }),
+        );
+        eprintln!("loaded catalog {} ({} trixels)", entry.name, n);
+    }
+    Ok(AppState {
+        cfg: Arc::new(cfg),
+        catalogs: Arc::new(catalogs),
+    })
+}
+
+fn dir_of(e: &CatalogEntry) -> &str {
+    e.dir.as_deref().unwrap_or(&e.name)
+}
+
+fn base_of(e: &CatalogEntry) -> &str {
+    e.base.as_deref().unwrap_or(&e.name)
+}
+
+/// Assemble the axum router.
+pub fn build_router(state: AppState) -> Router {
+    let st = Arc::new(state);
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/catalogs", get(catalogs))
+        .route("/catalogue/{name}", get(catalogue))
+        .route("/xmatch", post(xmatch_handler))
+        .with_state(st)
+}
+
+const CSV_CT: &str = "text/csv; charset=utf-8";
+
+/// Effective truncation settings of one streaming query.
+///
+/// Sources: the explicit request `limit` and the TOML `max_results` (rows).
+/// `bytes` never comes from the request; `None` = no cap.
+#[derive(Debug, Clone, Copy)]
+pub struct EffectiveCap {
+    pub rows: Option<usize>,
+    pub bytes: Option<u64>,
+}
+
+/// Resolve the effective cap from config + an explicit (opt-in) request limit.
+pub fn effective_cap(st: &AppState, explicit_limit: Option<usize>) -> EffectiveCap {
+    let cfg_rows = if st.cfg.service.max_results >= 0 {
+        Some(st.cfg.service.max_results as usize)
+    } else {
+        None
+    };
+    let bytes = if st.cfg.service.max_response_megabytes >= 0 {
+        Some(st.cfg.service.max_response_megabytes as u64 * 1_000_000)
+    } else {
+        None
+    };
+    let rows = match (explicit_limit, cfg_rows) {
+        (Some(l), Some(c)) => Some(l.min(c)),
+        (Some(l), None) => Some(l),
+        (None, c) => c,
+    };
+    EffectiveCap { rows, bytes }
+}
+
+fn err_resp(code: StatusCode, msg: String) -> Response {
+    (code, format!("{msg}\n")).into_response()
+}
+
+// ------------------------------------------------------------------ healthz
+
+async fn healthz(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(json!({"status": "ok", "catalogs": st.catalogs.len()}))
+}
+
+// ------------------------------------------------------------------ catalogs
+
+async fn catalogs(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let mut list = Vec::new();
+    for (name, lc) in st.catalogs.iter() {
+        list.push(json!({
+            "name": name,
+            "trixels": lc.index.len(),
+            "ncols": lc.meta.ncols(),
+            "dir": lc.dir,
+            "base": lc.base,
+        }));
+    }
+    Json(json!({"catalogs": list}))
+}
+
+// ------------------------------------------------------------------ catalogue
+
+#[derive(Debug, Deserialize)]
+pub struct CatalogueParams {
+    /// ICRS (or catalog-epoch) right ascension, **degrees**.
+    pub ra: f64,
+    /// Declination, degrees.
+    pub dec: f64,
+    /// Search radius; unit via `units`, default **degrees**.
+    pub radius: f64,
+    /// arcsec | arcmin | deg | rad.
+    pub units: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[allow(clippy::result_large_err)]
+async fn catalogue(
+    State(st): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    Query(p): Query<CatalogueParams>,
+) -> Result<Response, Response> {
+    let lc = st.catalogs.get(&name).ok_or_else(|| {
+        err_resp(StatusCode::NOT_FOUND, format!("unknown catalog {name}"))
+    })?;
+    if !(p.ra.is_finite() && p.dec.is_finite()) || p.dec < -90.0 || p.dec > 90.0 {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "ra/dec out of range".into()));
+    }
+    if !(p.radius.is_finite() && p.radius >= 0.0) {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "radius invalid".into()));
+    }
+    let u = p.units.as_deref().unwrap_or("deg");
+    let units =
+        AngleUnit::parse(u).map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let radius_deg = match units {
+        AngleUnit::Deg => p.radius,
+        AngleUnit::Arcsec => p.radius / 3600.0,
+        AngleUnit::Arcmin => p.radius / 60.0,
+        AngleUnit::Rad => p.radius * (180.0 / std::f64::consts::PI),
+    };
+    if radius_deg > st.cfg.service.max_radius_deg {
+        return Err(err_resp(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "radius exceeds max_radius_deg ({})",
+                st.cfg.service.max_radius_deg
+            ),
+        ));
+    }
+    let cap = effective_cap(&st, p.limit);
+
+    let rad = std::f64::consts::PI / 180.0;
+    let (ra, dec) = (p.ra * rad, p.dec * rad);
+    // The radius is already in radians for the core when `RadiusUnits=Rad`.
+    let radius_rad = radius_deg * rad;
+    let opts = ConeSearchOptions {
+        radius_units: AngleUnit::Rad,
+        ..ConeSearchOptions::default()
+    };
+
+    let root = st
+        .cfg
+        .catalog
+        .iter()
+        .find(|e| e.name == name)
+        .map(|e| e.root.clone())
+        .expect("entry exists");
+    let entry_lc = lc.clone();
+    let meta_names = lc.meta.names.clone();
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(8);
+    tokio::task::spawn_blocking(move || {
+        let cat = catshtm::Catalog::with_shared(root, &entry_lc.dir, &entry_lc.base, entry_lc.index.clone(), entry_lc.meta.clone());
+        let it = match cat.cone_search_iter(ra, dec, radius_rad, &opts) {
+            Ok(it) => it,
+            Err(e) => {
+                let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+                return;
+            }
+        };
+        // Metadata comment + the column-name row (astropy Table.read csv).
+        let mut header = format!(
+            "# query ra={ra} dec={dec} radius={} units={} limit={:?} rows_cap={:?} bytes_cap={:?}\n",
+            p.radius,
+            units_name(units),
+            p.limit,
+            cap.rows,
+            cap.bytes,
+        );
+        header.push_str(&meta_names.join(","));
+        header.push('\n');
+        let mut sent_bytes: usize = header.len();
+        if tx.blocking_send(Ok(header.into_bytes())).is_err() {
+            return;
+        }
+
+        let mut buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+        let mut total = 0usize;
+        let mut truncated: Option<&'static str> = None;
+        for chunk in it {
+            let table = match chunk {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+                    return;
+                }
+            };
+            for i in 0..table.nrows() {
+                // Complete the row first: the MB cap is row-aligned, so the
+                // actual body may exceed the cap by at most one row.
+                table.write_csv_row_into(i, &mut buf);
+                buf.push(b'\n');
+                total += 1;
+                if cap.rows.is_some_and(|r| total >= r) {
+                    truncated = Some("max_results");
+                } else if cap
+                    .bytes
+                    .is_some_and(|b| (sent_bytes + buf.len()) as u64 >= b)
+                {
+                    truncated = Some("max_response_megabytes");
+                }
+                if let Some(cause) = truncated {
+                    buf.extend_from_slice(format!("# truncated: {cause}\n").as_bytes());
+                    let _ = tx.blocking_send(Ok(std::mem::take(&mut buf)));
+                    return;
+                }
+                if buf.len() >= 256 * 1024 {
+                    let chunk_len = buf.len();
+                    if tx.blocking_send(Ok(std::mem::take(&mut buf))).is_err() {
+                        return;
+                    }
+                    sent_bytes += chunk_len;
+                }
+            }
+        }
+        if !buf.is_empty() {
+            let _ = tx.blocking_send(Ok(buf));
+        }
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    let body = Body::from_stream(stream);
+    Ok(([(axum::http::header::CONTENT_TYPE, CSV_CT)], body).into_response())
+}
+
+fn units_name(u: AngleUnit) -> &'static str {
+    match u {
+        AngleUnit::Arcsec => "arcsec",
+        AngleUnit::Arcmin => "arcmin",
+        AngleUnit::Deg => "deg",
+        AngleUnit::Rad => "rad",
+    }
+}
+
+// ------------------------------------------------------------------ xmatch
+
+#[derive(Debug, Deserialize)]
+pub struct XmatchReq {
+    /// First catalog name (short name from the config).
+    pub a: String,
+    /// Second catalog name.
+    pub b: String,
+    /// Search radius; unit via `units` (default degrees).
+    pub radius: f64,
+    pub units: Option<String>,
+}
+
+#[allow(clippy::result_large_err)]
+async fn xmatch_handler(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<XmatchReq>,
+) -> Result<Response, Response> {
+    let entry_a = st
+        .catalogs
+        .get(&req.a)
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, format!("unknown catalog {}", req.a)))?;
+    let entry_b = st
+        .catalogs
+        .get(&req.b)
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, format!("unknown catalog {}", req.b)))?;
+    let u = req.units.as_deref().unwrap_or("deg");
+    let units =
+        AngleUnit::parse(u).map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let radius_deg = match units {
+        AngleUnit::Deg => req.radius,
+        AngleUnit::Arcsec => req.radius / 3600.0,
+        AngleUnit::Arcmin => req.radius / 60.0,
+        AngleUnit::Rad => req.radius * (180.0 / std::f64::consts::PI),
+    };
+    if radius_deg > st.cfg.service.max_radius_deg {
+        return Err(err_resp(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("radius exceeds max_radius_deg ({})", st.cfg.service.max_radius_deg),
+        ));
+    }
+    // xmatch_2cats takes a single catalogs_dir for both catalogs.
+    let root_a = cfg_root(&st, &req.a);
+    let root_b = cfg_root(&st, &req.b);
+    if root_a != root_b {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "xmatch requires both catalogs under one root ({root_a:?} vs {root_b:?})"
+            ),
+        ));
+    }
+
+    let radius = match units {
+        AngleUnit::Deg => req.radius * (std::f64::consts::PI / 180.0),
+        AngleUnit::Arcsec => req.radius / (180.0 * 3600.0 / std::f64::consts::PI),
+        AngleUnit::Arcmin => req.radius / (180.0 * 60.0 / std::f64::consts::PI),
+        AngleUnit::Rad => req.radius,
+    };
+    let opts = XmatchOptions {
+        search_radius: radius,
+        radius_units: AngleUnit::Rad,
+        ..XmatchOptions::default()
+    };
+    let meta_a: Arc<ColMeta> = entry_a.meta.clone();
+    let meta_b: Arc<ColMeta> = entry_b.meta.clone();
+    let cfg_root = root_a.clone();
+    // The core resolves catalogs by their *file prefix*, which the config
+    // carries in `base` (the short URL name may differ in case).
+    let base_a = entry_a.base.clone();
+    let base_b = entry_b.base.clone();
+    let a = req.a.clone();
+    let b = req.b.clone();
+    let cap = effective_cap(&st, None);
+    // Bytes counted from the response start: both header lines join it.
+    let mut sent_bytes = 0usize;
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(8);
+    tokio::task::spawn_blocking(move || {
+        let header = format!(
+            "# xmatch a={a} b={b} radius={radius} units={}\n",
+            units_name(units)
+        );
+        sent_bytes += header.len();
+        if tx.blocking_send(Ok(header.into_bytes())).is_err() {
+            return;
+        }
+        let mut row_header = xmatch::header_line(&a, &meta_a) + "," + &xmatch::header_line(&b, &meta_b);
+        row_header.insert_str(0, "# ");
+        row_header.push('\n');
+        sent_bytes += row_header.len();
+        if tx.blocking_send(Ok(row_header.into_bytes())).is_err() {
+            return;
+        }
+        let mut buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+        let mut total = 0usize;
+        let mut truncated: Option<&'static str> = None;
+        let mut cb = |ev: &xmatch::XmatchTrixelEvent| {
+            if truncated.is_some() {
+                return; // already cut; keep the callback a no-op
+            }
+            for (r, m) in ev.nearest.iter().enumerate() {
+                if let Some(row) = m {
+                    // Complete the row first (row-aligned cut).
+                    ev.cat1.write_csv_row_into(r, &mut buf);
+                    buf.push(b',');
+                    ev.cat2_sorted.write_csv_row_into(*row, &mut buf);
+                    buf.push(b'\n');
+                    total += 1;
+                    if cap.rows.is_some_and(|c| total >= c) {
+                        truncated = Some("max_results");
+                    } else if cap
+                        .bytes
+                        .is_some_and(|b| (sent_bytes + buf.len()) as u64 >= b)
+                    {
+                        truncated = Some("max_response_megabytes");
+                    }
+                    if let Some(cause) = truncated {
+                        buf.extend_from_slice(format!("# truncated: {cause}\n").as_bytes());
+                        let _ = tx.blocking_send(Ok(std::mem::take(&mut buf)));
+                        return;
+                    }
+                    if buf.len() >= 256 * 1024 {
+                        // The callback cannot fail; drop the buffer into the
+                        // channel and keep a new one on the next event.
+                        let chunk_len = buf.len();
+                        if tx.blocking_send(Ok(std::mem::take(&mut buf))).is_err() {
+                            return;
+                        }
+                        sent_bytes += chunk_len;
+                    }
+                }
+            }
+        };
+        // NOTE: callback + parallel are mutually exclusive; the streaming
+        // path uses the sequential pipeline (parallel = 1).
+        let opts = XmatchOptions {
+            parallel: 1,
+            ..opts
+        };
+        if let Err(e) = xmatch::xmatch_2cats(cfg_root, &base_a, &base_b, &opts, Some(&mut cb)) {
+            let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+            return;
+        }
+        if !buf.is_empty() {
+            let _ = tx.blocking_send(Ok(buf));
+        }
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    Ok(([(axum::http::header::CONTENT_TYPE, CSV_CT)], Body::from_stream(stream)).into_response())
+}
+
+fn cfg_root(st: &Arc<AppState>, name: &str) -> PathBuf {
+    st.cfg
+        .catalog
+        .iter()
+        .find(|e| e.name == name)
+        .map(|e| e.root.clone())
+        .expect("entry exists")
+}
