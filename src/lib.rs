@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::extract::{Path as AxPath, Query, State};
@@ -86,6 +86,9 @@ struct LoadedCatalog {
     base: String,
     index: Arc<catshtm::HtmIndex>,
     meta: Arc<ColMeta>,
+    /// Process-wide trixel LRU (shared across requests and workers): repeat
+    /// queries replay from memory with no dataset read/decode at all.
+    trixel_cache: Arc<Mutex<catshtm::TrixelCache>>,
 }
 
 /// Run-time state shared by the routes.
@@ -155,6 +158,11 @@ pub fn build_state(cfg: ServerConfig) -> Result<AppState, String> {
         let meta = cat
             .colcell()
             .map_err(|e| format!("catalog {}: colmeta: {e}", entry.name))?;
+        // Row budget tuned for the service: the default 1e6 rows x ~105 f64
+        // columns would pin ~800 MB; 600k rows caps ~300 MB while still
+        // holding the full 5deg GSPC cone (1508 trixels x ~315 rows).
+        cat.set_trixel_cache_capacity(4096, 600_000);
+        let trixel_cache = cat.trikel_cache_handle();
         let n = index.len();
         catalogs.insert(
             entry.name.clone(),
@@ -163,6 +171,7 @@ pub fn build_state(cfg: ServerConfig) -> Result<AppState, String> {
                 base: base_of(entry).to_string(),
                 index,
                 meta,
+                trixel_cache,
             }),
         );
         eprintln!("loaded catalog {} ({} trixels)", entry.name, n);
@@ -372,6 +381,7 @@ async fn catalogue(
                 let chunks = &chunks;
                 let index = lc.index.clone();
                 let meta = lc.meta.clone();
+                let trixel_cache = lc.trixel_cache.clone();
                 let root = entry.root.clone();
                 let dir = dir_of(&entry).to_string();
                 let base = base_of(&entry).to_string();
@@ -381,12 +391,13 @@ async fn catalogue(
                 let hits = hits.clone();
                 let worker = w;
                 handles.push(scope.spawn(move || -> Result<(), String> {
-                    let cat = catshtm::Catalog::with_shared(
+                    let cat = catshtm::Catalog::with_shared_cache(
                         &root,
                         &dir,
                         &base,
                         index,
                         meta,
+                        trixel_cache,
                     );
                     loop {
                         if stop.load(std::sync::atomic::Ordering::Relaxed) {
