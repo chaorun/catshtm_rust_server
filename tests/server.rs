@@ -23,6 +23,7 @@ fn test_config() -> ServerConfig {
             max_results: -1,
             max_response_megabytes: -1,
             max_radius_deg: 5.0,
+            concurrency: None,
         },
         catalog: vec![CatalogEntry {
             name: "synth".to_string(),

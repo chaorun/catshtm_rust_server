@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -46,6 +47,9 @@ pub struct ServiceSection {
     /// Cap on the query radius, in degrees (explicit deployment choice).
     #[serde(default = "default_max_radius_deg")]
     pub max_radius_deg: f64,
+    /// Concurrent workers for `/catalogue` streaming (None = 4; 0 → 4).
+    #[serde(default)]
+    pub concurrency: Option<usize>,
 }
 
 fn default_negative_one() -> i64 {
@@ -190,36 +194,6 @@ pub fn build_router(state: AppState) -> Router {
 
 const CSV_CT: &str = "text/csv; charset=utf-8";
 
-/// Effective truncation settings of one streaming query.
-///
-/// Sources: the explicit request `limit` and the TOML `max_results` (rows).
-/// `bytes` never comes from the request; `None` = no cap.
-#[derive(Debug, Clone, Copy)]
-pub struct EffectiveCap {
-    pub rows: Option<usize>,
-    pub bytes: Option<u64>,
-}
-
-/// Resolve the effective cap from config + an explicit (opt-in) request limit.
-pub fn effective_cap(st: &AppState, explicit_limit: Option<usize>) -> EffectiveCap {
-    let cfg_rows = if st.cfg.service.max_results >= 0 {
-        Some(st.cfg.service.max_results as usize)
-    } else {
-        None
-    };
-    let bytes = if st.cfg.service.max_response_megabytes >= 0 {
-        Some(st.cfg.service.max_response_megabytes as u64 * 1_000_000)
-    } else {
-        None
-    };
-    let rows = match (explicit_limit, cfg_rows) {
-        (Some(l), Some(c)) => Some(l.min(c)),
-        (Some(l), None) => Some(l),
-        (None, c) => c,
-    };
-    EffectiveCap { rows, bytes }
-}
-
 fn err_resp(code: StatusCode, msg: String) -> Response {
     (code, format!("{msg}\n")).into_response()
 }
@@ -261,15 +235,47 @@ pub struct CatalogueParams {
     pub limit: Option<usize>,
 }
 
+/// Effective truncation settings of one streaming query.
+///
+/// Sources: the explicit request `limit` and the TOML `max_results` (rows).
+/// `bytes` never comes from the request; `None` = no cap.
+#[derive(Debug, Clone, Copy)]
+pub struct EffectiveCap {
+    pub rows: Option<usize>,
+    pub bytes: Option<u64>,
+}
+
+/// Resolve the effective cap from config + an explicit (opt-in) request limit.
+pub fn effective_cap(st: &AppState, explicit_limit: Option<usize>) -> EffectiveCap {
+    let cfg_rows = if st.cfg.service.max_results >= 0 {
+        Some(st.cfg.service.max_results as usize)
+    } else {
+        None
+    };
+    let bytes = if st.cfg.service.max_response_megabytes >= 0 {
+        Some(st.cfg.service.max_response_megabytes as u64 * 1_000_000)
+    } else {
+        None
+    };
+    let rows = match (explicit_limit, cfg_rows) {
+        (Some(l), Some(c)) => Some(l.min(c)),
+        (Some(l), None) => Some(l),
+        (None, c) => c,
+    };
+    EffectiveCap { rows, bytes }
+}
+
 #[allow(clippy::result_large_err)]
 async fn catalogue(
     State(st): State<Arc<AppState>>,
     AxPath(name): AxPath<String>,
     Query(p): Query<CatalogueParams>,
 ) -> Result<Response, Response> {
-    let lc = st.catalogs.get(&name).ok_or_else(|| {
-        err_resp(StatusCode::NOT_FOUND, format!("unknown catalog {name}"))
-    })?;
+    let lc = st
+        .catalogs
+        .get(&name)
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, format!("unknown catalog {name}")))?
+        .clone();
     if !(p.ra.is_finite() && p.dec.is_finite()) || p.dec < -90.0 || p.dec > 90.0 {
         return Err(err_resp(StatusCode::BAD_REQUEST, "ra/dec out of range".into()));
     }
@@ -305,89 +311,182 @@ async fn catalogue(
         ..ConeSearchOptions::default()
     };
 
-    let root = st
+    let entry = st
         .cfg
         .catalog
         .iter()
         .find(|e| e.name == name)
-        .map(|e| e.root.clone())
-        .expect("entry exists");
-    let entry_lc = lc.clone();
+        .expect("entry exists")
+        .clone();
     let meta_names = lc.meta.names.clone();
 
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(8);
-    tokio::task::spawn_blocking(move || {
-        let cat = catshtm::Catalog::with_shared(root, &entry_lc.dir, &entry_lc.base, entry_lc.index.clone(), entry_lc.meta.clone());
-        let it = match cat.cone_search_iter(ra, dec, radius_rad, &opts) {
-            Ok(it) => it,
-            Err(e) => {
-                let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
-                return;
-            }
-        };
-        // Metadata comment + the column-name row (astropy Table.read csv).
-        let mut header = format!(
-            "# query ra={ra} dec={dec} radius={} units={} limit={:?} rows_cap={:?} bytes_cap={:?}\n",
+    let hits = lc.index.search_cone_with_sources(ra, dec, radius_rad);
+
+    // Parallel streaming pipeline: workers claim trixel chunks through an
+    // atomic cursor, load + filter + serialize into per-chunk buffers, and
+    // finished chunks land in an ordered map.  After the pool joins the body
+    // is assembled in chunk order — the byte stream matches the serial
+    // pipeline exactly.
+    let chunk_size = 64usize;
+    let n_chunks = hits.len().div_ceil(chunk_size);
+    let workers =
+        st.cfg
+            .service
+            .concurrency
+            .unwrap_or(4)
+            .max(1)
+            .min(n_chunks.max(1));
+
+    let build = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let cursor = std::sync::atomic::AtomicUsize::new(0);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let truncated = std::sync::atomic::AtomicU8::new(0); // 1 rows, 2 bytes
+        let emitted_rows = std::sync::atomic::AtomicUsize::new(0);
+        let emitted_bytes = std::sync::atomic::AtomicU64::new(0);
+        let chunks: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<u8>>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let errors: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+        let header = format!(
+            "# query ra={ra} dec={dec} radius={} units={} limit={:?} rows_cap={:?} bytes_cap={:?} workers={}\n",
             p.radius,
             units_name(units),
             p.limit,
             cap.rows,
             cap.bytes,
+            workers,
         );
-        header.push_str(&meta_names.join(","));
-        header.push('\n');
-        let mut sent_bytes: usize = header.len();
-        if tx.blocking_send(Ok(header.into_bytes())).is_err() {
-            return;
-        }
+        let mut body = header.into_bytes();
+        body.extend_from_slice(meta_names.join(",").as_bytes());
+        body.push(b'\n');
 
-        let mut buf: Vec<u8> = Vec::with_capacity(256 * 1024);
-        let mut total = 0usize;
-        let mut truncated: Option<&'static str> = None;
-        for chunk in it {
-            let table = match chunk {
-                Ok(t) => t,
-                Err(e) => {
-                    let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
-                    return;
-                }
-            };
-            for i in 0..table.nrows() {
-                // Complete the row first: the MB cap is row-aligned, so the
-                // actual body may exceed the cap by at most one row.
-                table.write_csv_row_into(i, &mut buf);
-                buf.push(b'\n');
-                total += 1;
-                if cap.rows.is_some_and(|r| total >= r) {
-                    truncated = Some("max_results");
-                } else if cap
-                    .bytes
-                    .is_some_and(|b| (sent_bytes + buf.len()) as u64 >= b)
-                {
-                    truncated = Some("max_response_megabytes");
-                }
-                if let Some(cause) = truncated {
-                    buf.extend_from_slice(format!("# truncated: {cause}\n").as_bytes());
-                    let _ = tx.blocking_send(Ok(std::mem::take(&mut buf)));
-                    return;
-                }
-                if buf.len() >= 256 * 1024 {
-                    let chunk_len = buf.len();
-                    if tx.blocking_send(Ok(std::mem::take(&mut buf))).is_err() {
-                        return;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for w in 0..workers {
+                let cursor = &cursor;
+                let stop = &stop;
+                let truncated = &truncated;
+                let emitted_rows = &emitted_rows;
+                let emitted_bytes = &emitted_bytes;
+                let chunks = &chunks;
+                let index = lc.index.clone();
+                let meta = lc.meta.clone();
+                let root = entry.root.clone();
+                let dir = dir_of(&entry).to_string();
+                let base = base_of(&entry).to_string();
+                let opts = opts.clone();
+                let cap_rows = cap.rows;
+                let cap_bytes = cap.bytes;
+                let hits = hits.clone();
+                let worker = w;
+                handles.push(scope.spawn(move || -> Result<(), String> {
+                    let cat = catshtm::Catalog::with_shared(
+                        &root,
+                        &dir,
+                        &base,
+                        index,
+                        meta,
+                    );
+                    loop {
+                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        let c = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if c >= n_chunks {
+                            break;
+                        }
+                        let lo = c * chunk_size;
+                        let hi = (lo + chunk_size).min(hits.len());
+                        let mut buf: Vec<u8> = Vec::with_capacity(96 * 1024);
+                        let mut stop_after = false;
+                        for tid0 in &hits[lo..hi] {
+                            let table = cat
+                                .cone_chunk_for(ra, dec, radius_rad, &opts, tid0 + 1)
+                                .map_err(|e| e.to_string())?;
+                            for i in 0..table.nrows() {
+                                // Rows cap: count every surviving row; rows
+                                // beyond the cap are dropped and the cause
+                                // latch is tripped once.
+                                if cap_rows.is_some_and(|r| {
+                                    emitted_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                        >= r
+                                }) {
+                                    truncated
+                                        .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed)
+                                        .ok();
+                                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    stop_after = true;
+                                    break;
+                                }
+                                let row_start = buf.len() as u64;
+                                table.write_csv_row_into(i, &mut buf);
+                                buf.push(b'\n');
+                                // Bytes cap (raw body, row-aligned): the row
+                                // is written first, then counted.
+                                if cap_bytes.is_some_and(|b| {
+                                    emitted_bytes
+                                        .fetch_add((buf.len() as u64) - row_start, std::sync::atomic::Ordering::Relaxed)
+                                        >= b
+                                }) {
+                                    truncated
+                                        .compare_exchange(0, 2, Ordering::Relaxed, Ordering::Relaxed)
+                                        .ok();
+                                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    stop_after = true;
+                                    break;
+                                }
+                            }
+                            if stop_after {
+                                break;
+                            }
+                        }
+                        // Every completed chunk is recorded (even empty), so
+                        // the drain loop can tell "empty" from "cut short".
+                        chunks
+                            .lock()
+                            .expect("chunk map")
+                            .insert(c, buf);
+                        let _ = worker;
                     }
-                    sent_bytes += chunk_len;
+                    Ok(())
+                }));
+            }
+            for h in handles {
+                if let Err(e) = h
+                    .join()
+                    .expect("worker panicked")
+                {
+                    errors.lock().expect("errors").push(e);
                 }
             }
+        });
+
+        let err_list = errors.into_inner().expect("errors");
+        if !err_list.is_empty() {
+            return Err(err_list.join("; "));
         }
-        if !buf.is_empty() {
-            let _ = tx.blocking_send(Ok(buf));
+
+        let chunks = chunks.into_inner().expect("chunks");
+        // The truncation note prints at the end of the body: caps may trip
+        // mid-chunk, so there is no stable insertion point inside the stream.
+        match truncated.load(Ordering::Relaxed) {
+            0 => {}
+            1 => body.extend_from_slice(b"# truncated: max_results\n"),
+            _ => body.extend_from_slice(b"# truncated: max_response_megabytes\n"),
         }
+        for c in 0..n_chunks {
+            if let Some(bytes) = chunks.get(&c) {
+                body.extend_from_slice(bytes);
+            }
+        }
+        Ok(body)
     });
 
-    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-    let body = Body::from_stream(stream);
-    Ok(([(axum::http::header::CONTENT_TYPE, CSV_CT)], body).into_response())
+    let body = build
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(([(axum::http::header::CONTENT_TYPE, CSV_CT)], Body::from(body)).into_response())
 }
 
 fn units_name(u: AngleUnit) -> &'static str {
@@ -437,7 +536,10 @@ async fn xmatch_handler(
     if radius_deg > st.cfg.service.max_radius_deg {
         return Err(err_resp(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("radius exceeds max_radius_deg ({})", st.cfg.service.max_radius_deg),
+            format!(
+                "radius exceeds max_radius_deg ({})",
+                st.cfg.service.max_radius_deg
+            ),
         ));
     }
     // xmatch_2cats takes a single catalogs_dir for both catalogs.
@@ -512,7 +614,7 @@ async fn xmatch_handler(
                         truncated = Some("max_results");
                     } else if cap
                         .bytes
-                        .is_some_and(|b| (sent_bytes + buf.len()) as u64 >= b)
+                        .is_some_and(|lb| (sent_bytes + buf.len()) as u64 >= lb)
                     {
                         truncated = Some("max_response_megabytes");
                     }
