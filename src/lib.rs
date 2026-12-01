@@ -412,42 +412,53 @@ async fn catalogue(
                         let mut buf: Vec<u8> = Vec::with_capacity(96 * 1024);
                         let mut stop_after = false;
                         for tid0 in &hits[lo..hi] {
-                            let table = cat
-                                .cone_chunk_for(ra, dec, radius_rad, &opts, tid0 + 1)
-                                .map_err(|e| e.to_string())?;
-                            for i in 0..table.nrows() {
-                                // Rows cap: count every surviving row; rows
-                                // beyond the cap are dropped and the cause
-                                // latch is tripped once.
-                                if cap_rows.is_some_and(|r| {
-                                    emitted_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                                        >= r
-                                }) {
-                                    truncated
-                                        .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed)
-                                        .ok();
-                                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    stop_after = true;
-                                    break;
-                                }
-                                let row_start = buf.len() as u64;
-                                table.write_csv_row_into(i, &mut buf);
-                                buf.push(b'\n');
-                                // Bytes cap (raw body, row-aligned): the row
-                                // is written first, then counted.
-                                if cap_bytes.is_some_and(|b| {
-                                    emitted_bytes
-                                        .fetch_add((buf.len() as u64) - row_start, std::sync::atomic::Ordering::Relaxed)
-                                        >= b
-                                }) {
-                                    truncated
-                                        .compare_exchange(0, 2, Ordering::Relaxed, Ordering::Relaxed)
-                                        .ok();
-                                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    stop_after = true;
-                                    break;
-                                }
-                            }
+                            // Direct-serialize path: no intermediate
+                            // take_rows table — the on_row callback reads
+                            // straight from the cached trixel.  Same rows,
+                            // same order, same bytes as
+                            // cone_chunk_for + per-row serialization.
+                            cat.with_cone_chunk(
+                                ra,
+                                dec,
+                                radius_rad,
+                                &opts,
+                                tid0 + 1,
+                                &mut |trixel, i| {
+                                    if stop_after {
+                                        return;
+                                    }
+                                    if cap_rows.is_some_and(|r| {
+                                        emitted_rows
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                            >= r
+                                    }) {
+                                        truncated
+                                            .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed)
+                                            .ok();
+                                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                        stop_after = true;
+                                        return;
+                                    }
+                                    let row_start = buf.len() as u64;
+                                    trixel.write_csv_row_into(i, &mut buf);
+                                    buf.push(b'\n');
+                                    if cap_bytes.is_some_and(|b| {
+                                        emitted_bytes
+                                            .fetch_add(
+                                                (buf.len() as u64) - row_start,
+                                                std::sync::atomic::Ordering::Relaxed,
+                                            )
+                                            >= b
+                                    }) {
+                                        truncated
+                                            .compare_exchange(0, 2, Ordering::Relaxed, Ordering::Relaxed)
+                                            .ok();
+                                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                        stop_after = true;
+                                    }
+                                },
+                            )
+                            .map_err(|e| e.to_string())?;
                             if stop_after {
                                 break;
                             }
@@ -499,7 +510,10 @@ async fn catalogue(
                 + s.read_ns / 1_000_000
                 + s.decode_ns / 1_000_000
                 + s.open_ns / 1_000_000
-                + s.serialize_ns / 1_000_000;
+                + s.serialize_ns / 1_000_000
+                + s.search_ns / 1_000_000
+                + s.cone_filter_ns / 1_000_000
+                + s.take_rows_ns / 1_000_000;
             let unexplained = total_ms.saturating_sub(explained);
             eprintln!(
                 "[trace] query total={}ms hits={} chunk_done={} | open={}ms locate={}ms read={}ms decode={}ms serial={}ms search={}ms cone={}ms take={}ms datasets={} unexplained={}ms",
