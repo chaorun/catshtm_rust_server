@@ -67,6 +67,23 @@ curl -X POST http://127.0.0.1:8080/xmatch \
 - 无 Python 工作流的数据宿主直接消费本服务;`catshtm_query` CLI 在
   core 仓库 `examples/` 中。
 
+## Build / 构建
+
+Single-crate distribution: the catshtm core sources live in `src/` alongside
+the service code — a plain `make build` compiles this repo alone, with no
+sibling dependency.  Cross-build the static Linux binary used on the data
+hosts with `make musl` (equivalently, export
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld` before
+`cargo build --release --target x86_64-unknown-linux-musl`).
+Integration tests resolve their catalog fixtures from `$CATA_FIXTURES`, or
+the sibling development tree when present, and soft-skip otherwise.
+
+单 crate 发行:catshtm 核心源码与服务同在 `src/`,`make build` 单独构建本
+仓库,不依赖任何同级目录。交叉构建部署用 Linux 静态二进制用 `make musl`
+(等价:先 `export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld`
+再 `cargo build --release --target x86_64-unknown-linux-musl`)。集成测试的
+星表按 `$CATA_FIXTURES` 或同级开发树解析,缺失时软跳过。
+
 ## Security — 安全
 
 Binds to localhost by default; all catalog paths come from the TOML

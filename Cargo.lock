@@ -74,9 +74,9 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "byteorder"
-version = "1.5.0"
+version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "bytes"
@@ -85,26 +85,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "catshtm"
-version = "0.1.0"
-dependencies = [
- "base64",
- "consus-mat",
- "hdf5-pure",
- "itoa",
- "ryu",
- "thiserror",
-]
-
-[[package]]
 name = "catshtm-server"
 version = "0.1.0"
 dependencies = [
  "axum",
- "catshtm",
+ "base64",
+ "consus-mat",
+ "hdf5-pure",
  "http-body-util",
+ "itoa",
+ "ryu",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tokio-stream",
  "toml",

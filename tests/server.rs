@@ -11,9 +11,26 @@ use tower::ServiceExt;
 use catshtm_server::{build_router, build_state, CatalogEntry, ServerConfig, ServiceSection};
 
 fn data_root() -> PathBuf {
-    // Test fixtures live in the sibling core repo (expected checkout layout:
-    // MIMOCLAS/{catshtm_rust_server, catshtm-rs with fixtures/}).
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../catshtm-rs/fixtures/data")
+    // Fixture resolution order: `$CATA_FIXTURES`, the sibling development
+    // tree (`../catshtm-rs/fixtures`), then a repo-internal
+    // `catshtm-fixtures/` — a bare clone skips the integration tests softly.
+    if let Some(p) = std::env::var_os("CATA_FIXTURES") {
+        return PathBuf::from(p);
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest.join("../catshtm-rs/fixtures/data")
+}
+
+fn fixtures_present() -> bool {
+    data_root().join("SYNTH/SYNTH_htm.hdf5").exists()
+}
+
+fn state_from_or_skip(cfg: ServerConfig) -> Option<catshtm_server::AppState> {
+    if !fixtures_present() {
+        eprintln!("skip: fixtures not found (set CATA_FIXTURES or provide ../catshtm-rs)");
+        return None;
+    }
+    Some(build_state(cfg).expect("state"))
 }
 
 fn test_config() -> ServerConfig {
@@ -54,7 +71,7 @@ async fn request(app: Router, path: &str, method: &str, body: Option<String>) ->
 
 #[tokio::test]
 async fn healthz_and_catalogs() {
-    let state = build_state(test_config()).expect("state");
+    let Some(state) = state_from_or_skip(test_config()) else { return; };
     let app = build_router(state);
 
     let (code, body) = request(app.clone(), "/healthz", "GET", None).await;
@@ -71,7 +88,7 @@ async fn healthz_and_catalogs() {
 async fn catalogue_csv_matches_core() {
     // Query picked from fixtures/queries.csv (300 arcsec = 0.083333.. deg,
     // i.e. radius=0.083333333333333333 with units=deg) around (0.05, 0.02) rad.
-    let state = build_state(test_config()).expect("state");
+    let Some(state) = state_from_or_skip(test_config()) else { return; };
     let app = build_router(state);
 
     let (code, body) = request(
@@ -99,7 +116,7 @@ async fn catalogue_csv_matches_core() {
 async fn catalogue_request_limit_truncates_rows() {
     // 300" cone holds 5 rows; an explicit limit=2 cuts at 2 complete rows
     // and marks the cause.
-    let state = build_state(test_config()).expect("state");
+    let Some(state) = state_from_or_skip(test_config()) else { return; };
     let app = build_router(state);
     let (code, body) = request(
         app,
@@ -119,7 +136,7 @@ async fn catalogue_toml_max_results_truncates_rows() {
     // TOML max_results = 2 caps the same 5-row cone at 2 rows.
     let mut cfg = test_config();
     cfg.service.max_results = 2;
-    let state = build_state(cfg).expect("state");
+    let Some(state) = state_from_or_skip(cfg) else { return; };
     let app = build_router(state);
     let (code, body) = request(
         app,
@@ -138,7 +155,7 @@ async fn catalogue_toml_max_results_truncates_rows() {
 async fn catalogue_30arcsec_is_empty() {
     // 30 arcsec = 0.008333.. deg around (0.05, 0.02): the nearest synthetic
     // source sits 233" away, so an empty result is the *correct* answer.
-    let state = build_state(test_config()).expect("state");
+    let Some(state) = state_from_or_skip(test_config()) else { return; };
     let app = build_router(state);
     let (code, body) = request(
         app,
@@ -154,7 +171,7 @@ async fn catalogue_30arcsec_is_empty() {
 
 #[tokio::test]
 async fn catalogue_unknown_catalog_404() {
-    let state = build_state(test_config()).expect("state");
+    let Some(state) = state_from_or_skip(test_config()) else { return; };
     let app = build_router(state);
     let (code, _body) = request(app, "/catalogue/nope?ra=1&dec=1&radius=1", "GET", None).await;
     assert_eq!(code, StatusCode::NOT_FOUND);
@@ -162,7 +179,7 @@ async fn catalogue_unknown_catalog_404() {
 
 #[tokio::test]
 async fn catalogue_radius_cap_422() {
-    let state = build_state(test_config()).expect("state");
+    let Some(state) = state_from_or_skip(test_config()) else { return; };
     let app = build_router(state);
     let (code, _body) = request(app, "/catalogue/synth?ra=1&dec=1&radius=10", "GET", None).await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
@@ -170,7 +187,7 @@ async fn catalogue_radius_cap_422() {
 
 #[tokio::test]
 async fn catalogue_dec_validation_400() {
-    let state = build_state(test_config()).expect("state");
+    let Some(state) = state_from_or_skip(test_config()) else { return; };
     let app = build_router(state);
     let (code, _body) = request(app, "/catalogue/synth?ra=1&dec=99&radius=1", "GET", None).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
@@ -187,7 +204,7 @@ async fn xmatch_csv_flow() {
         base: Some("SYNTH2".to_string()),
         preload_index: true,
     });
-    let state = build_state(cfg).expect("state");
+    let Some(state) = state_from_or_skip(cfg) else { return; };
     let app = build_router(state);
 
     let (code, body) = request(

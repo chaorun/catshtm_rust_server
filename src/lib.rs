@@ -16,9 +16,71 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use catshtm::catalog::{AngleUnit, ConeSearchOptions};
-use catshtm::matmeta::ColMeta;
-use catshtm::xmatch::{self, XmatchOptions};
+// ---------------------------------------------------------------------------
+// Embedded catshtm core (single-crate distribution; sources synced verbatim
+// from the upstream development tree, anchor commit recorded in the repo log).
+pub mod catalog;
+pub mod celestial;
+pub mod error;
+pub mod htm;
+pub mod io;
+pub mod matmeta;
+pub mod xmatch;
+
+pub use catalog::{AngleUnit, Catalog, ConeChunkIter, ConeSearchOptions, TrixelCache};
+pub use error::Error;
+pub use htm::{HtmIndex, HtmTree, Trixel};
+pub use io::{Column, Table};
+pub use matmeta::ColMeta;
+pub use xmatch::{
+    match_cats, search_sortedlat, sources_match, xmatch_2cats, MatchEntry, MatchResult,
+    SourcesMatch, XmatchOptions, XmatchSummary, XmatchTrixelEvent,
+};
+
+/// Return the on-disk subdirectory of a catalog (`script.get_CatDir`).
+///
+/// Well-known catalog names are mapped to their product directory; anything
+/// else is used verbatim.
+pub fn get_cat_dir(cat_name: &str) -> &str {
+    match cat_name {
+        "TMASS" => "2MASS",
+        "TMASSxsc" => "2MASSxsc",
+        "DECaLS" => "DECaLS/DR5",
+        "GAIADR1" => "GAIA/DR1",
+        "GAIADR2" => "GAIA/DR2",
+        "GAIAEDR3" => "GAIA/DRE3",
+        "GALEX" => "GALEX/DR6Plus7",
+        "HSCv2" => "HST/HSCv2",
+        "IPHAS" => "IPHAS/DR2",
+        "NEDz" => "NED/20180502",
+        "SDSSDR10" => "SDSS/DR10",
+        "SDSSoffset" => "SDSS/DR14offset",
+        "SpecSDSS" => "SpecSDSS/DR14",
+        "SAGE" => "Spitzer/SAGE",
+        "IRACgc" => "Spitzer/IRACgc",
+        "UKIDSS" => "UKIDSS/DR10",
+        "VISTAviking" => "VISTA/Viking/DR2",
+        "VSTatlas" => "VST/ATLAS/DR3",
+        "VSTkids" => "VST/KiDS/DR3",
+        "ztfSrcLCDR1" => "./ZTF/SrcLCDR1",
+        "ztfDR1var" => "./ZTF/ztfDR1var",
+        "ATLASREFCAT2" => "ATLASREFCAT2",
+        other => other,
+    }
+}
+
+/// Return the on-disk file-name prefix of a catalog
+/// (`script.get_CatBaseName`); currently the identity.
+pub fn get_cat_base_name(cat_name: &str) -> &str {
+    cat_name
+}
+
+/// Names of the index-file dataset and file for a catalog
+/// (`script.get_index_filename`).
+pub fn get_index_filename(cat_name: &str) -> (String, String) {
+    let base = get_cat_base_name(cat_name);
+    (format!("{base}_htm.hdf5"), format!("{base}_HTM"))
+}
 
 /// TOML configuration root.
 #[derive(Debug, Clone, Deserialize)]
@@ -84,11 +146,11 @@ fn default_true() -> bool {
 struct LoadedCatalog {
     dir: String,
     base: String,
-    index: Arc<catshtm::HtmIndex>,
+    index: Arc<crate::HtmIndex>,
     meta: Arc<ColMeta>,
     /// Process-wide trixel LRU (shared across requests and workers): repeat
     /// queries replay from memory with no dataset read/decode at all.
-    trixel_cache: Arc<Mutex<catshtm::TrixelCache>>,
+    trixel_cache: Arc<Mutex<crate::TrixelCache>>,
 }
 
 /// Run-time state shared by the routes.
@@ -151,7 +213,7 @@ pub fn validate_config(mut cfg: ServerConfig) -> Result<ServerConfig, String> {
 pub fn build_state(cfg: ServerConfig) -> Result<AppState, String> {
     let mut catalogs = HashMap::new();
     for entry in &cfg.catalog {
-        let cat = catshtm::Catalog::open_with_base(&entry.root, dir_of(entry), base_of(entry));
+        let cat = crate::Catalog::open_with_base(&entry.root, dir_of(entry), base_of(entry));
         let index = cat
             .index()
             .map_err(|e| format!("catalog {}: index: {e}", entry.name))?;
@@ -391,7 +453,7 @@ async fn catalogue(
                 let hits = hits.clone();
                 let worker = w;
                 handles.push(scope.spawn(move || -> Result<(), String> {
-                    let cat = catshtm::Catalog::with_shared_cache(
+                    let cat = crate::Catalog::with_shared_cache(
                         &root,
                         &dir,
                         &base,
@@ -504,7 +566,7 @@ async fn catalogue(
         }
 
         if std::env::var("CATA_TRACE").as_deref() == Ok("1") {
-            let s = catshtm::io::io_trace_stats();
+            let s = crate::io::io_trace_stats();
             let total_ms = start.elapsed().as_millis() as u64;
             let explained = s.locate_ns / 1_000_000
                 + s.read_ns / 1_000_000
