@@ -1,0 +1,45 @@
+--- .openclaw/tmp/scamp_orig/scamp-master/src/astrefcat.c	2026-12-01 00:12:08
++++ .openclaw/tmp/scamp_extract/scamp-master/src/astrefcat.c	2026-12-04 20:52:37
+@@ -217,6 +217,13 @@
+ 	{"G", "BP", "RP", ""},
+ 	3, 0},
+ 
++  {"GAIA-DR4", "I/355/gaiadr4", {"Dup", "RA_ICRS","DE_ICRS","e_RA_ICRS","e_DE_ICRS",
++		"Epoch","pmRA","pmDE","e_pmRA","e_pmDE",
++		"Gmag","e_Gmag","BPmag","e_BPmag","RPmag","e_RPmag",""},
++	{"Gmag", "BPmag","RPmag",""},
++	{"G", "BP", "RP", ""},
++	3, 0},
++
+   {"PANSTARRS-1", "II/349", {"Qual", "RAJ2000","DEJ2000","e_RAJ2000","e_DEJ2000",
+ 		"Epoch", "gmag","e_gmag","rmag","e_rmag","imag","e_imag",
+ 		"zmag","e_zmag","ymag","e_ymag",""},
+@@ -855,6 +862,7 @@
+         case ASTREFCAT_GAIADR2:
+         case ASTREFCAT_GAIAEDR3:
+         case ASTREFCAT_GAIADR3:
++        case ASTREFCAT_GAIADR4:
+ /*-------- Reject duplicated sources */
+           sflag = cols[cindex++];
+ /*
+@@ -865,8 +873,7 @@
+           delta = atof(cols[cindex++]);
+           poserr[lng] = atof(cols[cindex++])*MAS/DEG;
+           poserr[lat] = atof(cols[cindex++])*MAS/DEG;
+-          epoch = (refcat==ASTREFCAT_GAIADR3) ?
+-			GAIA_DR3_EPOCH : atof(cols[cindex++]);
++          epoch = atof(cols[cindex++]);
+           sprop[lng] = cols[cindex++];
+           sprop[lat] = cols[cindex++];
+           sproperr[lng] = cols[cindex++];
+--- .openclaw/tmp/scamp_orig/scamp-master/src/preflist.h	2026-12-01 00:12:08
++++ .openclaw/tmp/scamp_extract/scamp-master/src/preflist.h	2026-12-04 20:50:05
+@@ -70,7 +70,7 @@
+    {"NONE", "FILE", "USNO-A2", "USNO-B1", "GSC-2.3", "2MASS", "DENIS-3",
+     "UCAC-4", "URAT-1", "SDSS-R9", "SDSS-R12", "NOMAD-1", "PPMX", "CMC-15",
+     "TYCHO-2", "IGSL", "ALLWISE", "UNWISE", "GAIA-DR1", "GAIA-DR2", "GAIA-EDR3",
+-    "GAIA-DR3", "PANSTARRS-1", ""}},
++    "GAIA-DR3", "GAIA-DR4", "PANSTARRS-1", ""}},
+   {"ASTREF_EPOCH", P_FLOAT, &prefs.astref_epoch, 0,0, -1e6,1e6},
+   {"ASTREF_WEIGHT", P_FLOAT, &prefs.astref_weight, 0,0, 1e-6,1e6},
+   {"ASTREFCAT_NAME", P_STRINGLIST, prefs.astref_name, 0,0,0.0,0.0,
