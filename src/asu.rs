@@ -70,6 +70,10 @@ pub struct AsuFormat {
     /// Width shown on the `-;----` type row when different from `width`.
     #[serde(default)]
     pub type_row_width: Option<usize>,
+    /// Multiplicative scaling applied before formatting (e.g. 180/pi to
+    /// convert a radian column into degrees for VizieR output).
+    #[serde(default)]
+    pub scale: Option<f64>,
 }
 
 impl Default for AsuFormat {
@@ -85,6 +89,7 @@ impl Default for AsuFormat {
             sentinel_lt: None,
             blank_width: None,
             type_row_width: None,
+            scale: None,
         }
     }
 }
@@ -206,10 +211,13 @@ fn render_cell(col: &crate::io::Column, row: usize, f: &AsuFormat) -> String {
         }
         "text" => col.text_row(row).unwrap_or("").to_string(),
         _ => {
-            let v = match col.real_row(row) {
+            let mut v = match col.real_row(row) {
                 Some(v) => v,
                 None => return blank(f), // text column under a number format
             };
+            if let Some(k) = f.scale {
+                v *= k;
+            }
             if v.is_nan()
                 || f.sentinel_lt
                     .is_some_and(|s| v < s)
@@ -276,6 +284,14 @@ fn resolve_name(
             Some(i) => Resolution::Col(i, c.format.clone()),
             // Declared in the spec but absent from this catalog (e.g. a
             // catalog release lacking this quantity): blank filler.
+            None => Resolution::SpecButMissing(c.format.clone()),
+        };
+    }
+    // Spec's local name as a wire name too (e.g. `mag_g` when the spec maps
+    // Gmag->mag_g): handy for scripts that think in local column names.
+    if let Some(c) = spec.columns.iter().find(|c| c.local == name) {
+        return match names.iter().position(|n| n == &c.local) {
+            Some(i) => Resolution::Col(i, c.format.clone()),
             None => Resolution::SpecButMissing(c.format.clone()),
         };
     }
@@ -693,6 +709,7 @@ mod tests {
             sentinel_lt,
             blank_width,
             type_row_width: None,
+            scale: None,
         };
         let fmts = [
             AsuFormat { r#type: "dup".into(), ..AsuFormat::default() },
@@ -738,6 +755,7 @@ mod tests {
             sentinel_lt: Some(-90.0),
             blank_width: Some(9),
             type_row_width: None,
+            scale: None,
         };
         assert_eq!(render_cell(&col, 0, &f), "         "); // NaN -> 9 spaces
         assert_eq!(render_cell(&col, 1, &f), "         "); // < -90 -> 9 spaces
