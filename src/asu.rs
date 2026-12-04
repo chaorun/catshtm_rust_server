@@ -788,8 +788,31 @@ mod tests {
     fn vizier_toml_parses() {
         let text = include_str!("../vizier.toml");
         let file: VizierFile = toml::from_str(text).expect("vizier.toml parses");
-        assert!(file.vizier_spec.iter().any(|s| s.catalog == "gaia_gspc"));
-        assert!(file.vizier_spec.iter().any(|s| s.catalog == "gaiadr3"));
+        let gspc = file
+            .vizier_spec
+            .iter()
+            .find(|s| s.catalog == "gaia_gspc")
+            .expect("gaia_gspc spec");
+        assert_eq!(gspc.columns.len(), 16, "gaia_gspc must map 16 VizieR columns");
+        let gm = gspc
+            .columns
+            .iter()
+            .find(|c| c.vizier == "Gmag")
+            .expect("Gmag column defined");
+        assert_eq!(gm.local, "mag_g");
+        let dr3 = file
+            .vizier_spec
+            .iter()
+            .find(|s| s.catalog == "gaiadr3")
+            .expect("gaiadr3 spec");
+        assert_eq!(dr3.columns.len(), 16);
+        let ra = dr3.columns.iter().find(|c| c.vizier == "RA_ICRS").expect("RA");
+        assert_eq!(ra.local, "RA");
+        assert_eq!(ra.format.scale, Some(57.29577951308232));
+        assert!(
+            dr3.columns.iter().find(|c| c.vizier == "Epoch").unwrap().omit,
+            "gaiadr3 Epoch must be omit (SCAMP cursor bug)"
+        );
     }
 
     /// Blank/sentinel behaviour: NaN and `< sentinel` render as the PHP
