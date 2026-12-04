@@ -1,5 +1,5 @@
 # catshtm_rust_server
-
+国内云盘的星表来源可以参考https://github.com/chaorun/catsHTM/blob/master/CATALOGUES.md
 HTTP service over [catsHTM](https://webhome.weizmann.ac.il/home/eofek/matlab/doc/catsHTM_Content.html)
 large catalogs (HDF5/HTM format): TOML-configured multi-catalog cone search,
 cross-matching, trixel access — **pure streaming CSV**, built on the `catshtm`
