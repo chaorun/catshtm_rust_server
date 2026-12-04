@@ -42,16 +42,21 @@ base = "GAIADR3GSPC"          # optional; defaults to name  可选,默认=name
 ## Endpoints — 端点
 
 ```sh
-./catshtm_server --config server.toml
+./catshtm_server              # reads server.toml / vizier.toml from the cwd
 
-curl http://127.0.0.1:8080/healthz
-curl http://127.0.0.1:8080/catalogs
-curl "http://127.0.0.1:8080/catalogue/gaia_gspc?ra=0.1208&dec=0.000563&radius=0.25"
+curl http://127.0.0.1:8888/catalogs
+# Cone search — one URL per served catalog:
+# 锥检索 —— 每张在册星表一个地址:
+curl "http://127.0.0.1:8888/catalogue/gaia_gspc?ra=0.1208&dec=0.000563&radius=0.25"   # Gaia GSP-Phot (2016.0)
+curl "http://127.0.0.1:8888/catalogue/gaia_ref106?ra=0.1208&dec=0.000563&radius=0.25" # Gaia EDR3 subset
+curl "http://127.0.0.1:8888/catalogue/gaiadr3?ra=0.1208&dec=0.000563&radius=0.25"     # Gaia DR3 main (2016.0)
+curl "http://127.0.0.1:8888/catalogue/gaiadr4?ra=0.1208&dec=0.000563&radius=0.25"     # Gaia DR4 reduced (2017.5)
+curl "http://127.0.0.1:8888/catalogue/ps1strm?ra=0.1208&dec=0.000563&radius=0.25"     # PS1 DR1 streaming subclass
 #    ra/dec/radius default to degrees (units=arcsec|arcmin|deg|rad overrides)
 #    ra/dec/radius 默认十进制度(units=arcsec|arcmin|deg|rad 可覆盖)
-curl -X POST http://127.0.0.1:8080/xmatch \
+curl -X POST http://127.0.0.1:8888/xmatch \
      -H 'content-type: application/json' \
-     -d '{"a":"synth","b":"synth2","radius":2.0,"units":"arcsec"}'
+     -d '{"a":"gaiadr3","b":"ps1strm","radius":2.0,"units":"arcsec"}'
 ```
 
 - Responses are **streaming chunked CSV**: a `#` query-comment line, the
@@ -73,9 +78,13 @@ curl -X POST http://127.0.0.1:8080/xmatch \
 the CDS VizieR ASU protocol that SCAMP and similar clients speak:
 
 ```
-GET /viz-bin/asu-tsv?&-source=gaia_gspc&-c=237.5749676,-33.8101377
-    &-c.rd=0.22379426&Gmag=6.0..16.0&-out.max=100000000
-    &-out=Dup,RA_ICRS,DE_ICRS,e_RA_ICRS,e_DE_ICRS,Epoch,pmRA,pmDE,e_pmRA,e_pmDE,Gmag,e_Gmag,BPmag,e_BPmag,RPmag,e_RPmag
+# SCAMP-native forms (ASTREF_CATALOG GAIA-DR2 / GAIA-DR3 / GAIA-DR4 with the
+# patched SCAMP): the -source name selects the backend table:
+# 三档表名(打过 patch 的 SCAMP 各档原样发出):
+GET /viz-bin/asu-tsv?&-source=I/345/gaia2&-c=237.5749676,-33.8101377
+    &-c.rd=0.22379426&Gmag=6.0..16.0&-out.max=100000000        # → gaia_gspc
+GET /viz-bin/asu-tsv?&-source=I/355/gaiadr3&-c=…&-out.max=…    # → gaiadr3
+GET /viz-bin/asu-tsv?&-source=I/355/gaiadr4&-c=…&-out.max=…    # → gaiadr4
 ```
 
 * `-c` / `-c.rd` are degrees; `name=lo..hi` applies an **exclusive** numeric
