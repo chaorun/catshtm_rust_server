@@ -49,6 +49,7 @@ fn test_config() -> ServerConfig {
             base: Some("SYNTH".to_string()),
             preload_index: true,
         }],
+        vizier: Vec::new(),
     }
 }
 

@@ -90,10 +90,38 @@ impl Column {
         }
     }
 
+    /// One row's value lifted to `f64` (any numeric dtype; `None` for text
+    /// columns).  Used by consumers that filter arbitrary user-chosen
+    /// columns (e.g. column-range cuts in the ASU/VizieR layer).
+    pub fn real_row(&self, i: usize) -> Option<f64> {
+        Some(match self {
+            Column::F64(v) => v[i],
+            Column::F32(v) => f64::from(v[i]),
+            Column::I64(v) => v[i] as f64,
+            Column::I32(v) => f64::from(v[i]),
+            Column::I16(v) => f64::from(v[i]),
+            Column::I8(v) => f64::from(v[i]),
+            Column::U64(v) => v[i] as f64,
+            Column::U32(v) => f64::from(v[i]),
+            Column::U16(v) => f64::from(v[i]),
+            Column::U8(v) => f64::from(v[i]),
+            Column::Text(_) => return None,
+        })
+    }
+
     /// Text view (`None` for numeric columns).
     pub fn as_text(&self) -> Option<&[String]> {
         match self {
             Column::Text(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// One row's text value (`None` for numeric columns) — the string-side
+    /// twin of [`Column::real_row`].
+    pub fn text_row(&self, i: usize) -> Option<&str> {
+        match self {
+            Column::Text(v) => Some(v[i].as_str()),
             _ => None,
         }
     }
@@ -389,6 +417,40 @@ impl Table {
         }
         TAKE_NS.fetch_add((Instant::now() - t0).as_nanos() as u64, Ordering::Relaxed);
         out
+    }
+
+    /// A copy keeping only the selected column indices (order preserved).
+    pub fn selected_columns(&self, cols: &[usize]) -> Table {
+        Table {
+            columns: cols.iter().map(|&c| self.columns[c].clone()).collect(),
+            names: cols.iter().map(|&c| self.names[c].clone()).collect(),
+            units: cols.iter().map(|&c| self.units[c].clone()).collect(),
+        }
+    }
+
+    /// Drop every row beyond `n` (cheap column-wise truncation; the negated
+    /// clone of `take_rows` for the take-first-N pattern).
+    pub fn truncate_rows(&mut self, n: usize) {
+        macro_rules! trunc {
+            ($v:expr) => {
+                $v.truncate(n)
+            };
+        }
+        for col in &mut self.columns {
+            match col {
+                Column::F64(v) => trunc!(v),
+                Column::F32(v) => trunc!(v),
+                Column::I64(v) => trunc!(v),
+                Column::I32(v) => trunc!(v),
+                Column::I16(v) => trunc!(v),
+                Column::I8(v) => trunc!(v),
+                Column::U64(v) => trunc!(v),
+                Column::U32(v) => trunc!(v),
+                Column::U16(v) => trunc!(v),
+                Column::U8(v) => trunc!(v),
+                Column::Text(v) => trunc!(v),
+            }
+        }
     }
 
     /// A copy sorted by the ascending values of numeric column `col`.

@@ -67,6 +67,40 @@ curl -X POST http://127.0.0.1:8080/xmatch \
 - 无 Python 工作流的数据宿主直接消费本服务;`catshtm_query` CLI 在
   core 仓库 `examples/` 中。
 
+## ASU/VizieR endpoint (SCAMP) — ASU/VizieR 兼容端点(SCAMP)
+
+`/viz-bin/asu-tsv` (alias `/asu-tsv`) serves local catsHTM catalogs through
+the CDS VizieR ASU protocol that SCAMP and similar clients speak:
+
+```
+GET /viz-bin/asu-tsv?&-source=gaia_gspc&-c=237.5749676,-33.8101377
+    &-c.rd=0.22379426&Gmag=6.0..16.0&-out.max=100000000
+    &-out=Dup,RA_ICRS,DE_ICRS,e_RA_ICRS,e_DE_ICRS,Epoch,pmRA,pmDE,e_pmRA,e_pmDE,Gmag,e_Gmag,BPmag,e_BPmag,RPmag,e_RPmag
+```
+
+* `-c` / `-c.rd` are degrees; `name=lo..hi` applies an **exclusive** numeric
+  column filter (`name=value` an equality cut); `-sort=<column>` is an
+  explicit sort (the reference PHP always sorts by `mag_g`; here it is
+  opt-in); `-out.max` folds with the deployment `max_results`.
+* The per-catalog column mapping, header template, and cell formatting live
+  in a YAML spec (`[[vizier]]` in the server config; see
+  `config/vizier/gaia_gspc.yaml`).  Output columns declared in the spec but
+  absent from a given catalog release render as blank columns (stable
+  layout); filter/sort columns that are missing yield `#ERROR`.
+* The data rows reproduce the reference PHP formatting byte-for-byte
+  (locked by unit tests); header lines keep the PHP structure with one
+  benign difference: trailing whitespace is normalized to a single space.
+
+`/viz-bin/asu-tsv`(别名 `/asu-tsv`)让本地 catsHTM 星表按 CDS VizieR 的 ASU
+协议服务 SCAMP 类客户端:`-c`/`-c.rd` 单位为度;`列名=lo..hi` 为**开区间**
+数值过滤(`列名=数值` 为等值;-90 哨兵/NaN 按参考实现的空白占位);
+`-sort=<列>` 为显式排序(参考 PHP 恒按 mag_g,这里显式化);`-out.max` 与
+部署 `max_results` 取 min。逐星表的列映射/表头模板/单元格格式由 YAML
+规格驱动(server config 的 `[[vizier]]` 节;样例见
+`config/vizier/gaia_gspc.yaml`)。规格声明但本星表缺失的输出列自动输出
+为空白列(布局稳定);缺失的过滤/排序列返回 `#ERROR`。数据行与参考 PHP
+逐字节一致(单测锁定);头文本结构相同,尾随空白归一为单个空格。
+
 ## Build / 构建
 
 Single-crate distribution: the catshtm core sources live in `src/` alongside

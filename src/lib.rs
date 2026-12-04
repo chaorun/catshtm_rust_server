@@ -1,6 +1,8 @@
 //! `catshtm_server` library: TOML config parsing and the axum router, so
 //! tests can drive the routes without binding a port.
 
+mod asu;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -89,6 +91,18 @@ pub struct ServerConfig {
     /// One entry per served catalog.
     #[serde(default)]
     pub catalog: Vec<CatalogEntry>,
+    /// ASU/VizieR endpoints bound to a catalog (one YAML spec each).
+    #[serde(default)]
+    pub vizier: Vec<VizierEntry>,
+}
+
+/// One ASU/VizieR service registration.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VizierEntry {
+    /// Catalog name from the `[[catalog]]` list this endpoint serves.
+    pub catalog: String,
+    /// Path of the YAML mapping/header spec.
+    pub spec: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -158,6 +172,8 @@ struct LoadedCatalog {
 pub struct AppState {
     cfg: Arc<ServerConfig>,
     catalogs: Arc<HashMap<String, Arc<LoadedCatalog>>>,
+    /// ASU/VizieR specs keyed by the serving catalog name.
+    viziers: Arc<HashMap<String, Arc<crate::asu::VizierSpec>>>,
 }
 
 /// Parse and validate a TOML config file.
@@ -238,9 +254,30 @@ pub fn build_state(cfg: ServerConfig) -> Result<AppState, String> {
         );
         eprintln!("loaded catalog {} ({} trixels)", entry.name, n);
     }
+    let mut viziers = HashMap::new();
+    for entry in &cfg.vizier {
+        let text = std::fs::read_to_string(&entry.spec)
+            .map_err(|e| format!("vizier spec {}: read: {e}", entry.spec))?;
+        let spec: crate::asu::VizierSpec = serde_yaml::from_str(&text)
+            .map_err(|e| format!("vizier spec {}: parse: {e}", entry.spec))?;
+        let registered: &str = &entry.catalog;
+        let loaded = cfg
+            .catalog
+            .iter()
+            .any(|c| c.name == registered);
+        if !loaded {
+            return Err(format!(
+                "vizier spec {} references unknown catalog `{registered}`",
+                entry.spec
+            ));
+        }
+        viziers.insert(registered.to_string(), Arc::new(spec));
+        eprintln!("loaded vizier spec for {registered} ({})", entry.spec);
+    }
     Ok(AppState {
         cfg: Arc::new(cfg),
         catalogs: Arc::new(catalogs),
+        viziers: Arc::new(viziers),
     })
 }
 
@@ -260,6 +297,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/catalogs", get(catalogs))
         .route("/catalogue/{name}", get(catalogue))
         .route("/xmatch", post(xmatch_handler))
+        .route("/viz-bin/asu-tsv", get(crate::asu::asu_tsv))
+        .route("/asu-tsv", get(crate::asu::asu_tsv))
         .with_state(st)
 }
 

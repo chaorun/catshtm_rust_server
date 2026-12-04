@@ -7,6 +7,14 @@ max_results = -1              # -1 = no cap (scientific default); N >= 0 = row l
 max_response_megabytes = -1   # -1 = no cap; N >= 0 = raw-body cap in SI MB (row-aligned)
 max_radius_deg = 5.0          # cap on the query radius (degrees)
 
+# ASU/VizieR compatibility endpoints (SCAMP-style clients): one YAML mapping
+# per served catalog.  Endpoint: /viz-bin/asu-tsv (also /asu-tsv); parameters
+# -c <ra,dec> (degrees), -c.rd (degrees), Gmag=a..b (any spec column), -sort,
+# -out (comma list), -out.max.
+[[vizier]]
+catalog = "gaia_gspc"
+spec = "config/vizier/gaia_gspc.yaml"
+
 [[catalog]]
 name = "synth"
 root = "../fixtures/data"     # catalogs_dir

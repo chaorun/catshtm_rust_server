@@ -51,6 +51,43 @@ impl AngleUnit {
     }
 }
 
+/// One numeric column-range filter (both bounds open — identical to the PHP
+/// reference's `mag_g>a and mag_g<b` SQL semantics; NaN rows drop like SQL
+/// NULLs).  `exact` takes precedence over the range when set (ASU `col=value`).
+#[derive(Debug, Clone, Copy)]
+pub struct ColumnRange {
+    /// 0-based local column index.
+    pub col: usize,
+    /// Exclusive lower bound.
+    pub lo: f64,
+    /// Exclusive upper bound.
+    pub hi: f64,
+    /// Exact-equality value (`col=value`); when `Some`, `lo`/`hi` are unused.
+    pub exact: Option<f64>,
+}
+
+impl ColumnRange {
+    /// `lo < col < hi` (both bounds exclusive).
+    pub fn range(col: usize, lo: f64, hi: f64) -> Self {
+        Self {
+            col,
+            lo,
+            hi,
+            exact: None,
+        }
+    }
+
+    /// `col == value` (floating-point equality; NaN rows never match).
+    pub fn exact(col: usize, value: f64) -> Self {
+        Self {
+            col,
+            lo: 0.0,
+            hi: 0.0,
+            exact: Some(value),
+        }
+    }
+}
+
 /// Options for [`Catalog::cone_search`].
 #[derive(Debug, Clone)]
 pub struct ConeSearchOptions {
@@ -65,6 +102,9 @@ pub struct ConeSearchOptions {
     pub radius_units: AngleUnit,
     /// Datasets per data file (`NcatInFile`, default 100).
     pub ncat_in_file: usize,
+    /// Numeric column-range filters applied after the cone cut (all must
+    /// pass).  Empty = no filtering.
+    pub column_filters: Vec<ColumnRange>,
 }
 
 impl Default for ConeSearchOptions {
@@ -75,6 +115,7 @@ impl Default for ConeSearchOptions {
             only_cone: true,
             radius_units: AngleUnit::Arcsec,
             ncat_in_file: 100,
+            column_filters: Vec::new(),
         }
     }
 }
@@ -781,6 +822,27 @@ impl Catalog {
             (0..trixel.nrows()).filter(|&k| dist[k] < radius_rad).collect()
         } else {
             (0..trixel.nrows()).collect()
+        };
+        let idx: Vec<usize> = if opts.column_filters.is_empty() {
+            idx
+        } else {
+            // All filters must pass on every numeric column; text columns or
+            // missing indices make the filter silently unsatisfiable — the
+            // caller validates column indices before building the options.
+            idx.into_iter()
+                .filter(|&k| {
+                    opts.column_filters.iter().all(|f| {
+                        let pass = trixel
+                            .column(f.col)
+                            .real_row(k)
+                            .map(|v| match f.exact {
+                                Some(x) => v == x,
+                                None => v > f.lo && v < f.hi,
+                            });
+                        pass == Some(true)
+                    })
+                })
+                .collect()
         };
         io::CONE_FILTER_NS
             .fetch_add((Instant::now() - t0).as_nanos() as u64, Ordering::Relaxed);
