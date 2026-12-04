@@ -527,7 +527,7 @@ pub async fn asu_tsv(
         .cfg
         .catalog
         .iter()
-        .find(|e| e.name == *source)
+        .find(|e| e.name == catalog_key)
         .expect("catalog entry exists for a keyed vizier spec")
         .clone();
     let cat = crate::Catalog::with_shared(
