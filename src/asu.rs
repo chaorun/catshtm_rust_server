@@ -33,6 +33,11 @@ pub struct AsuColumn {
     /// Cell formatting rule.
     #[serde(default)]
     pub format: AsuFormat,
+    /// Skip this column in every output (used where the downstream parser
+    /// has a known column-count bug: SCAMP's GAIA-DR3 branch does not
+    /// advance its column cursor for Epoch, so the value must not be sent).
+    #[serde(default)]
+    pub omit: bool,
 }
 
 /// Cell formatting rule (`type` = `number`|`dup`|`text`); everything else is
@@ -94,9 +99,11 @@ impl Default for AsuFormat {
     }
 }
 
-/// Per-catalog ASU spec (one YAML file, see `config/`).
+/// Per-catalog ASU spec (see `vizier.toml` next to `server.toml`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct VizierSpec {
+    /// Catalog name from the server's `[[catalog]]` list.
+    pub catalog: String,
     // Header template (empty fields are skipped; verbatim PHP structure).
     #[serde(default)]
     pub coosys_j2000: String,
@@ -160,6 +167,12 @@ pub struct VizierSpec {
 
 fn default_float_fmt() -> AsuFormat {
     AsuFormat::default()
+}
+
+/// File wrapper for `vizier.toml` (one `[[vizier_spec]]` per catalog).
+#[derive(Debug, Clone, Deserialize)]
+pub struct VizierFile {
+    pub vizier_spec: Vec<VizierSpec>,
 }
 
 /// One resolved output column.
@@ -322,7 +335,9 @@ pub async fn asu_tsv(
         raw.as_deref().map(|q| format!("?{q}")).unwrap_or_default()
     );
 
-    // 1) Source → spec + catalog state.
+    // 1) Source → spec + catalog state.  The SCAMP clients send the VizieR
+    //    table name (-source=I/355/gaiadr3), so specs are also keyed by
+    //    their `table_name` field.
     let source = params
         .get("-source")
         .cloned()
@@ -330,13 +345,26 @@ pub async fn asu_tsv(
             1 => st.viziers.keys().next().cloned().unwrap_or_default(),
             _ => String::new(),
         });
-    let Some(spec) = st.viziers.get(&source) else {
-        return asu_err(format!(
-            "kind=UNKNOWN_SOURCE source `{source}` has no ASU mapping configured"
-        ));
+    let catalog_key = if st.viziers.contains_key(&source) {
+        source.clone()
+    } else {
+        match st
+            .viziers
+            .iter()
+            .find(|(_, s)| !s.table_name.is_empty() && s.table_name == source)
+            .map(|(k, s)| (k.clone(), s.clone()))
+        {
+            Some((k, _)) => k,
+            None => {
+                return asu_err(format!(
+                    "kind=UNKNOWN_SOURCE source `{source}` has no ASU mapping configured"
+                ));
+            }
+        }
     };
-    let Some(lc) = st.catalogs.get(&source) else {
-        return asu_err(format!("kind=UNKNOWN_SOURCE catalog `{source}` is not loaded"));
+    let spec = st.viziers.get(&catalog_key).expect("catalog key");
+    let Some(lc) = st.catalogs.get(&catalog_key) else {
+        return asu_err(format!("kind=UNKNOWN_SOURCE catalog `{catalog_key}` is not loaded"));
     };
     let names = &lc.meta.names;
 
@@ -378,6 +406,7 @@ pub async fn asu_tsv(
         "-c.rd",
         "-out",
         "-out.max",
+        "-out.meta",
         "-sort",
     ];
     let mut filters: Vec<ColumnRange> = Vec::new();
@@ -456,9 +485,23 @@ pub async fn asu_tsv(
             .map(|x| x.trim().to_string())
             .filter(|x| !x.is_empty())
             .collect(),
-        None => spec.columns.iter().map(|c| c.vizier.clone()).collect(),
+        None => spec
+            .columns
+            .iter()
+            .filter(|c| !c.omit)
+            .map(|c| c.vizier.clone())
+            .collect(),
     };
     for name in &out_req {
+        // Downstream parser bug workaround: omit-flagged spec columns (SCAMP
+        // GAIA-DR3 / Epoch cursor bug) are dropped wherever requested.
+        if spec
+            .columns
+            .iter()
+            .any(|c| (c.vizier == *name || c.local == *name) && c.omit)
+        {
+            continue;
+        }
         let (idx, fmt) = match resolve_name(spec, names, name) {
             // Local column missing for this release: blank filler column.
             Resolution::SpecButMissing(fmt) => (usize::MAX, fmt),
@@ -621,7 +664,7 @@ pub async fn asu_tsv(
         out.push_str(&format!("#Table\t{}:\n", spec.table));
     }
     if !spec.table_name.is_empty() {
-        out.push_str(&format!("#Name: {} \n", spec.table_name));
+        out.push_str(&format!("#Name: {}\n", spec.table_name));
     }
     if !spec.table_title.is_empty() {
         out.push_str(&format!("#Title: {} \n", spec.table_title));
@@ -737,6 +780,16 @@ mod tests {
         let got = row.join(";");
         let want = "0;092.20968788919;+24.03464069539; 0.0901; 0.0839;2015.5;    1.499;   -1.937; 0.173; 0.140;16.9091;0.0013;17.3428;0.0246;16.2143;0.0089";
         assert_eq!(got, want);
+    }
+
+    /// The shipped `vizier.toml` must parse (guards config regressions: a
+    /// stray `:` instead of `=` would otherwise only explode at startup).
+    #[test]
+    fn vizier_toml_parses() {
+        let text = include_str!("../vizier.toml");
+        let file: VizierFile = toml::from_str(text).expect("vizier.toml parses");
+        assert!(file.vizier_spec.iter().any(|s| s.catalog == "gaia_gspc"));
+        assert!(file.vizier_spec.iter().any(|s| s.catalog == "gaiadr3"));
     }
 
     /// Blank/sentinel behaviour: NaN and `< sentinel` render as the PHP

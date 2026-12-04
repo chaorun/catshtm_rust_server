@@ -10,6 +10,22 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    if !std::path::Path::new(&config_path).exists() {
+        eprintln!("startup error: config file not found: {config_path}");
+        std::process::exit(2);
+    }
+    // The fixed companion spec file always lives next to server.toml.
+    let vizier_path = std::path::Path::new(&config_path)
+        .parent()
+        .expect("config path has a parent")
+        .join("vizier.toml");
+    if !vizier_path.exists() {
+        eprintln!(
+            "startup error: companion spec file not found: {}",
+            vizier_path.display()
+        );
+        std::process::exit(2);
+    }
     let cfg = match load_config(std::path::Path::new(&config_path)) {
         Ok(c) => c,
         Err(e) => {
@@ -18,7 +34,7 @@ async fn main() {
         }
     };
     let listen = cfg.service.listen.clone();
-    let state = match build_state(cfg) {
+    let state = match build_state(cfg, Some(&vizier_path)) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("startup error: {e}");

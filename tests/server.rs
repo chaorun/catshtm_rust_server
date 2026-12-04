@@ -30,7 +30,7 @@ fn state_from_or_skip(cfg: ServerConfig) -> Option<catshtm_server::AppState> {
         eprintln!("skip: fixtures not found (set CATA_FIXTURES or provide ../catshtm-rs)");
         return None;
     }
-    Some(build_state(cfg).expect("state"))
+    Some(build_state(cfg, None).expect("state"))
 }
 
 fn test_config() -> ServerConfig {
@@ -49,7 +49,6 @@ fn test_config() -> ServerConfig {
             base: Some("SYNTH".to_string()),
             preload_index: true,
         }],
-        vizier: Vec::new(),
     }
 }
 

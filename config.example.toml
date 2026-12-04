@@ -1,5 +1,11 @@
 # catshtm_server configuration example.
-# Start:  ./catshtm_server --config config.example.toml
+# Start:  ./catshtm_server --config server.toml
+#
+# Two fixed TOML files, same directory:
+#   server.toml  — [service] + one [[catalog]] per catalog (this file)
+#   vizier.toml  — ASU/VizieR specs (one [[vizier_spec]] per catalog; see the
+#                  shipped vizier.toml).  Startup fails if either is missing;
+#                  a busy listen port also exits with an error.
 
 [service]
 listen = "127.0.0.1:8080"     # intranet-only tool: bind localhost by default
@@ -7,13 +13,10 @@ max_results = -1              # -1 = no cap (scientific default); N >= 0 = row l
 max_response_megabytes = -1   # -1 = no cap; N >= 0 = raw-body cap in SI MB (row-aligned)
 max_radius_deg = 5.0          # cap on the query radius (degrees)
 
-# ASU/VizieR compatibility endpoints (SCAMP-style clients): one YAML mapping
-# per served catalog.  Endpoint: /viz-bin/asu-tsv (also /asu-tsv); parameters
-# -c <ra,dec> (degrees), -c.rd (degrees), Gmag=a..b (any spec column), -sort,
-# -out (comma list), -out.max.
-[[vizier]]
-catalog = "gaia_gspc"
-spec = "config/vizier/gaia_gspc.yaml"
+# ASU/VizieR specs live in the fixed companion file vizier.toml (same
+# directory).  Endpoint: /viz-bin/asu-tsv (also /asu-tsv); parameters
+# -c <ra,dec> (degrees), -c.rd (degrees), <Name>=a..b (any spec column),
+# -sort, -out (comma list), -out.max.
 
 [[catalog]]
 name = "synth"

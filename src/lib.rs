@@ -91,18 +91,6 @@ pub struct ServerConfig {
     /// One entry per served catalog.
     #[serde(default)]
     pub catalog: Vec<CatalogEntry>,
-    /// ASU/VizieR endpoints bound to a catalog (one YAML spec each).
-    #[serde(default)]
-    pub vizier: Vec<VizierEntry>,
-}
-
-/// One ASU/VizieR service registration.
-#[derive(Debug, Clone, Deserialize)]
-pub struct VizierEntry {
-    /// Catalog name from the `[[catalog]]` list this endpoint serves.
-    pub catalog: String,
-    /// Path of the YAML mapping/header spec.
-    pub spec: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -226,7 +214,10 @@ pub fn validate_config(mut cfg: ServerConfig) -> Result<ServerConfig, String> {
 }
 
 /// Load every configured catalog's index/metadata (called at startup).
-pub fn build_state(cfg: ServerConfig) -> Result<AppState, String> {
+///
+/// `vizier_path` = the fixed companion spec file (`vizier.toml`, next to
+/// `server.toml`); `None` is only used by tests.
+pub fn build_state(cfg: ServerConfig, vizier_path: Option<&Path>) -> Result<AppState, String> {
     let mut catalogs = HashMap::new();
     for entry in &cfg.catalog {
         let cat = crate::Catalog::open_with_base(&entry.root, dir_of(entry), base_of(entry));
@@ -255,24 +246,22 @@ pub fn build_state(cfg: ServerConfig) -> Result<AppState, String> {
         eprintln!("loaded catalog {} ({} trixels)", entry.name, n);
     }
     let mut viziers = HashMap::new();
-    for entry in &cfg.vizier {
-        let text = std::fs::read_to_string(&entry.spec)
-            .map_err(|e| format!("vizier spec {}: read: {e}", entry.spec))?;
-        let spec: crate::asu::VizierSpec = serde_yaml::from_str(&text)
-            .map_err(|e| format!("vizier spec {}: parse: {e}", entry.spec))?;
-        let registered: &str = &entry.catalog;
-        let loaded = cfg
-            .catalog
-            .iter()
-            .any(|c| c.name == registered);
-        if !loaded {
-            return Err(format!(
-                "vizier spec {} references unknown catalog `{registered}`",
-                entry.spec
-            ));
+    if let Some(vpath) = vizier_path {
+        let text = std::fs::read_to_string(vpath)
+            .map_err(|e| format!("vizier spec {}: read: {e}", vpath.display()))?;
+        for spec in toml::from_str::<crate::asu::VizierFile>(&text)
+            .map_err(|e| format!("vizier spec {}: parse: {e}", vpath.display()))?
+            .vizier_spec
+        {
+            if !cfg.catalog.iter().any(|c| c.name == spec.catalog) {
+                return Err(format!(
+                    "vizier spec references unknown catalog `{}`",
+                    spec.catalog
+                ));
+            }
+            eprintln!("loaded vizier spec for {}", spec.catalog);
+            viziers.insert(spec.catalog.clone(), Arc::new(spec));
         }
-        viziers.insert(registered.to_string(), Arc::new(spec));
-        eprintln!("loaded vizier spec for {registered} ({})", entry.spec);
     }
     Ok(AppState {
         cfg: Arc::new(cfg),
