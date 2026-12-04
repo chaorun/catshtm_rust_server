@@ -38,6 +38,11 @@ pub struct AsuColumn {
     /// advance its column cursor for Epoch, so the value must not be sent).
     #[serde(default)]
     pub omit: bool,
+    /// Constant value rendered for every row when the local column is
+    /// absent (`Dup = 0`, `Epoch = 2016.0` on tables that lack these
+    /// quantities).  Present columns always render their real value.
+    #[serde(default)]
+    pub constant: Option<f64>,
 }
 
 /// Cell formatting rule (`type` = `number`|`dup`|`text`); everything else is
@@ -182,6 +187,8 @@ struct OutColumn {
     /// Name printed in the header/type row (VizieR name if known).
     head: String,
     fmt: AsuFormat,
+    /// Spec constant used when the local column is absent at runtime.
+    constant: Option<f64>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -212,25 +219,42 @@ fn blank(f: &AsuFormat) -> String {
 }
 
 /// Render one cell (PHP formatting quirks preserved through the parameters).
-fn render_cell(col: &crate::io::Column, row: usize, f: &AsuFormat) -> String {
+/// Column values win; a missing local column falls back to the spec
+/// constant (`vizier.toml`), otherwise the blank placeholder.
+fn render_cell_opt(
+    col: Option<&crate::io::Column>,
+    row: usize,
+    f: &AsuFormat,
+    constant: Option<f64>,
+) -> String {
     match f.r#type.as_str() {
         "dup" => {
-            let v = col.real_row(row).unwrap_or(0.0);
+            let v = col
+                .and_then(|c| c.real_row(row))
+                .or(constant)
+                .unwrap_or(0.0);
             if v == 0.0 || v.is_nan() {
                 "0".into()
             } else {
                 "1".into()
             }
         }
-        "text" => col.text_row(row).unwrap_or("").to_string(),
+        "text" => match col {
+            Some(c) => c.text_row(row).unwrap_or("").to_string(),
+            None => String::new(),
+        },
         _ => {
-            let mut v = match col.real_row(row) {
-                Some(v) => v,
-                None => return blank(f), // text column under a number format
+            let mut v = match col {
+                Some(c) => c.real_row(row),
+                None => constant,
             };
             if let Some(k) = f.scale {
-                v *= k;
+                v = v.map(|x| x * k);
             }
+            let v = match v {
+                Some(v) => v,
+                None => return blank(f), // text column / unspecified constant
+            };
             if v.is_nan()
                 || f.sentinel_lt
                     .is_some_and(|s| v < s)
@@ -262,6 +286,10 @@ fn render_cell(col: &crate::io::Column, row: usize, f: &AsuFormat) -> String {
     }
 }
 
+fn render_cell(col: &crate::io::Column, row: usize, f: &AsuFormat) -> String {
+    render_cell_opt(Some(col), row, f, None)
+}
+
 /// Type-row width: one `-` per column position (`-;----;---`).
 fn type_row_width(f: &AsuFormat, default: usize) -> usize {
     f.type_row_width.or(f.width).or(f.blank_width).unwrap_or(default)
@@ -277,11 +305,11 @@ fn utc_now() -> String {
 }
 
 /// Resolution of a wire name: matched local column, spec-declared but
-/// missing from this catalog's local columns (blank filler for output),
-/// or unknown.
+/// missing from this catalog's local columns (constant/blank filler for
+/// output), or unknown.
 enum Resolution {
     Col(usize, AsuFormat),
-    SpecButMissing(AsuFormat),
+    SpecButMissing(AsuFormat, Option<f64>),
     Unknown,
 }
 
@@ -296,8 +324,8 @@ fn resolve_name(
         return match names.iter().position(|n| n == &c.local) {
             Some(i) => Resolution::Col(i, c.format.clone()),
             // Declared in the spec but absent from this catalog (e.g. a
-            // catalog release lacking this quantity): blank filler.
-            None => Resolution::SpecButMissing(c.format.clone()),
+            // catalog release lacking this quantity): constant/blank filler.
+            None => Resolution::SpecButMissing(c.format.clone(), c.constant),
         };
     }
     // Spec's local name as a wire name too (e.g. `mag_g` when the spec maps
@@ -305,7 +333,7 @@ fn resolve_name(
     if let Some(c) = spec.columns.iter().find(|c| c.local == name) {
         return match names.iter().position(|n| n == &c.local) {
             Some(i) => Resolution::Col(i, c.format.clone()),
-            None => Resolution::SpecButMissing(c.format.clone()),
+            None => Resolution::SpecButMissing(c.format.clone(), c.constant),
         };
     }
     match names.iter().position(|n| n == name) {
@@ -416,7 +444,7 @@ pub async fn asu_tsv(
         }
         let col = match resolve_name(spec, names, name) {
             Resolution::Col(c, _) => c,
-            Resolution::SpecButMissing(_) | Resolution::Unknown => {
+            Resolution::SpecButMissing(_, _) | Resolution::Unknown => {
                 return asu_err_missing_column(name);
             }
         };
@@ -457,7 +485,7 @@ pub async fn asu_tsv(
         None => None,
         Some(name) => match resolve_name(spec, names, name) {
             Resolution::Col(c, _) => Some(c),
-            Resolution::SpecButMissing(_) | Resolution::Unknown => {
+            Resolution::SpecButMissing(_, _) | Resolution::Unknown => {
                 return asu_err_missing_column(name);
             }
         },
@@ -502,23 +530,25 @@ pub async fn asu_tsv(
         {
             continue;
         }
-        let (idx, fmt) = match resolve_name(spec, names, name) {
-            // Local column missing for this release: blank filler column.
-            Resolution::SpecButMissing(fmt) => (usize::MAX, fmt),
-            Resolution::Col(idx, fmt) => (idx, fmt),
+        let (idx, fmt, constant) = match resolve_name(spec, names, name) {
+            // Local column missing for this release: constant/blank filler
+            // column (the constant value comes from vizier.toml).
+            Resolution::SpecButMissing(fmt, cst) => (usize::MAX, fmt, cst),
+            Resolution::Col(idx, fmt) => (idx, fmt, None),
             Resolution::Unknown => return asu_err_missing_column(name),
         };
         // The header name is the wire name requested (VizieR when aliased).
         let head = spec
             .columns
             .iter()
-            .find(|c| c.vizier == *name)
+            .find(|c| c.vizier == *name || c.local == *name)
             .map(|c| c.vizier.clone())
             .unwrap_or_else(|| name.clone());
         out_cols.push(OutColumn {
             idx,
             head,
             fmt,
+            constant,
         });
     }
 
@@ -576,10 +606,9 @@ pub async fn asu_tsv(
         sorted.truncate_rows(n);
     }
 
-    // 9) Column trimming: runtime-missing output columns become blank
-    //    fillers (stable layout for the client); resolve gives None only
-    //    for spec names absent from the catalog's local columns.
-    let mut trimmed_cols: Vec<(String, AsuFormat, Option<crate::io::Column>)> =
+    // 9) Column trimming: runtime-missing output columns render their spec
+    //    constant (vizier.toml), or blank when unspecified (stable layout).
+    let mut trimmed_cols: Vec<(String, AsuFormat, Option<crate::io::Column>, Option<f64>)> =
         Vec::with_capacity(out_cols.len());
     for o in &out_cols {
         if o.idx < sorted.ncols() {
@@ -587,9 +616,10 @@ pub async fn asu_tsv(
                 o.head.clone(),
                 o.fmt.clone(),
                 Some(sorted.column(o.idx).clone()),
+                None,
             ));
         } else {
-            trimmed_cols.push((o.head.clone(), o.fmt.clone(), None));
+            trimmed_cols.push((o.head.clone(), o.fmt.clone(), None, o.constant));
         }
     }
 
@@ -671,20 +701,20 @@ pub async fn asu_tsv(
     }
     // Type row.
     let mut type_row = String::from("-");
-    for (_head, fmt, _) in &trimmed_cols {
+    for (_head, fmt, _col, _constant) in &trimmed_cols {
         let w = type_row_width(fmt, 12);
         type_row.push_str(&format!(";{}", "-".repeat(w)));
     }
     out.push_str(&type_row);
     out.push('\n');
-    // Data rows (blank fillers for runtime-missing columns).
+    // Data rows (constant/blank fillers for runtime-missing columns).
     for r in 0..sorted.nrows() {
         let mut first = true;
-        for (head, fmt, col) in &trimmed_cols {
+        for (head, fmt, col, constant) in &trimmed_cols {
             let _ = head;
             let cell = match col {
-                Some(c) if r < c.len() => render_cell(c, r, fmt),
-                _ => blank(fmt),
+                Some(c) if r < c.len() => render_cell_opt(Some(c), r, fmt, *constant),
+                _ => render_cell_opt(None, r, fmt, *constant),
             };
             if !first {
                 out.push(';');
@@ -806,13 +836,29 @@ mod tests {
             .find(|s| s.catalog == "gaiadr3")
             .expect("gaiadr3 spec");
         assert_eq!(dr3.columns.len(), 16);
-        let ra = dr3.columns.iter().find(|c| c.vizier == "RA_ICRS").expect("RA");
+        let ra = dr3
+            .columns
+            .iter()
+            .find(|c| c.vizier == "RA_ICRS")
+            .expect("RA");
         assert_eq!(ra.local, "RA");
         assert_eq!(ra.format.scale, Some(57.29577951308232));
-        assert!(
-            dr3.columns.iter().find(|c| c.vizier == "Epoch").unwrap().omit,
-            "gaiadr3 Epoch must be omit (SCAMP cursor bug)"
-        );
+        // Constant fillers are data-driven from vizier.toml: the 16-column
+        // layout stays faithful to the reference PHP (Epoch=2016.0, Dup=0
+        // on tables that lack these quantities).
+        let dup = dr3
+            .columns
+            .iter()
+            .find(|c| c.vizier == "Dup")
+            .unwrap();
+        assert_eq!(dup.constant, Some(0.0));
+        let epoch = dr3
+            .columns
+            .iter()
+            .find(|c| c.vizier == "Epoch")
+            .unwrap();
+        assert_eq!(epoch.constant, Some(2016.0));
+        assert!(!epoch.omit, "Epoch must be rendered (constant), not omitted");
     }
 
     /// Blank/sentinel behaviour: NaN and `< sentinel` render as the PHP
@@ -833,6 +879,22 @@ mod tests {
             type_row_width: None,
             scale: None,
         };
+        // Constant-fill path (missing column + spec constant).
+        let dup_fmt = AsuFormat {
+            r#type: "dup".into(),
+            ..AsuFormat::default()
+        };
+        assert_eq!(
+            render_cell_opt(None, 0, &dup_fmt, Some(0.0)),
+            "0",
+            "constant Dup=0 renders 0"
+        );
+        assert_eq!(
+            render_cell_opt(None, 0, &f, Some(2016.0)),
+            " 2016.000",
+            "missing Epoch with constant renders via the number format"
+        );
+        assert_eq!(render_cell_opt(None, 0, &f, None), "         ", "blank without constant");
         assert_eq!(render_cell(&col, 0, &f), "         "); // NaN -> 9 spaces
         assert_eq!(render_cell(&col, 1, &f), "         "); // < -90 -> 9 spaces
         assert_eq!(render_cell(&col, 2, &f), "    5.500"); // right-aligned

@@ -134,6 +134,7 @@ col_dec = 1
 [[vizier_spec.columns]]
 vizier = "Dup"
 local = "duplicated_source"
+constant = 0
 format = { type = "dup", blank_width = 1, type_row_width = 1 }
 
 [[vizier_spec.columns]]
@@ -159,7 +160,7 @@ format = { type = "number", precision = 4, width = 6, zero_pad = true, lead_spac
 [[vizier_spec.columns]]
 vizier = "Epoch"
 local = "Epoch"
-omit = true
+constant = 2016.0
 format = { type = "number", precision = 1, blank_width = 6, type_row_width = 6 }
 
 [[vizier_spec.columns]]
