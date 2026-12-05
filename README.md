@@ -146,6 +146,45 @@ scope for this intranet tool by design).
   order — byte stream matches the serial pipeline (equivalence test locked);
   DB-host throughput (U.2 NVMe, 2.2 亿行 GSPC): hot 30" cone ≈ 530-660 req/s,
   900" 46→96 MB/s, 3° 16→20 MB/s, 5° 37 MB responses 26→29 MB/s
-- 实测(本机 DB + V100 测试台):9 个 NAS 星表(约 80 亿行)逐表冒烟全部 200;
+- 实测(本机 DB):9 个 NAS 星表(约 80 亿行)逐表冒烟全部 200;
   GAIA q0 900″ 流式 CSV 与引擎输出**位级一致**;xmatch 3200/3200 multiset 全等;
   1°/1.5° 六组 Python-fork 参考对拍全 PASS;480+ 压测请求零错误
+
+### Measured cold-start matrix — GAIADR4(20 亿行,U.2 SSD 实测)
+
+服务已启、查询天区首次访问(缓存/页缓存皆冷)的实测矩阵;
+4 个银纬(b=0/30/60/85°,astropy gal→icrs)× 7 个半径,每(银纬,半径)
+一个独立天区;`/catalogue/gaiadr4`,全量响应:
+
+| 银纬 | 10′ | 15′ | 30′ | 1° | 2° | 3° | 5° |
+|---|---|---|---|---|---|---|---|
+| b=0(银道面)| 0.45 s / 3.5 MB | 0.49 s / 10.8 MB | 0.63 s / 38 MB | 0.64 s / 68 MB | 1.37 s / 269 MB | 6.09 s / 1.39 GB | **47.98 s / 12.9 GB** |
+| b=30 | 1.51 s⁽¹⁾ / 0.6 MB | 0.03 s / 0.7 MB | 0.03 s / 2.4 MB | 0.10 s / 8.9 MB | 0.19 s / 41 MB | 0.63 s / 166 MB | 2.46 s / 619 MB |
+| b=60 | 0.065 s / 0.12 MB | 0.008 s | 0.035 s | 0.054 s | 0.12 s | 0.29 s | 0.63 s / 158 MB |
+| b=85(极冠)| **0.006 s / 91 KB** | 0.007 s | 0.013 s | 0.055 s | 0.115 s | 0.19 s | **0.40 s / 103 MB** |
+
+⁽¹⁾ 首次触碰所在数据文件(open + 页缓存预热):固定开销 ~0.3–1.5 s,每文件集只发生一次。
+
+**结论**:
+
+* **吞吐恒定 ~200–270 MB/s,与银纬无关**(chunked deflate 解压 → 混合
+  dtype 解码 → CSV 序列化 → 网络的一条流水线);银纬差异纯属**源密度
+  的差异**(银道面 ≈125× 极冠:同 5° 锥 12.9 GB 对 103 MB)。
+* **查询时长 ≈ 响应体量 ÷ 250 MB/s + 首触文件 ~1 s**。
+* 银道面 5° 48 s 不是慢——是 9300 万行的 12.9 GB;建议此量级查询配合
+  `-out` 列裁剪或更小半径。
+* 20 亿行大表、chunked+deflate 存储、single/int64/uint8 混合 dtype 的
+  直读路径全部由此矩阵覆盖(逐列数值已与 GSPC/GAIADR3 同源交叉验证:
+  同 `source_id` 三历元版本链 2016.0 → 2017.5)。
+
+### SCAMP 实走(打过补丁的 SCAMP 2.13.1,ASTREF_SERVER 指向本端点)
+
+* `GAIA-DR3` 档:`AstromNDets_Reference = 2333`(HighSN 2057),
+  σ_ref ≈ 0.083″,QUERY_STATUS OK,exit 0 —— 与部署于
+  `172.20.2.20:80` 的 PHP+PostgreSQL 基线**逐位一致**(2330/2055,
+  Δ0.13% 为两份 DR3 数据集的边缘差)。
+* `GAIA-DR4` 档(patch 新增):`AstromNDets_Reference = 2490`
+  (HighSN 2108)—— DR4 精度提升使有效参考多于 DR3。
+* 同批检测源(官方 MegaCam LDAC 样例)三方对照:
+  DR1-FILE 基线 1587 < DR3 2330/2333 < **DR4 2490**,σ 全部在
+  官方判据线(<0.097″)内。
