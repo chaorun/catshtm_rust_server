@@ -104,7 +104,8 @@ impl Default for AsuFormat {
     }
 }
 
-/// Per-catalog ASU spec (see `vizier.toml` next to `server.toml`).#[derive(Debug, Clone, Deserialize)]
+/// Per-catalog ASU spec (see `vizier.toml` next to `server.toml`).
+#[derive(Debug, Clone, Deserialize)]
 pub struct VizierSpec {
     /// Catalog name from the server's `[[catalog]]` list.
     pub catalog: String,
@@ -283,10 +284,6 @@ fn render_cell_opt(
             s
         }
     }
-}
-
-fn render_cell(col: &crate::io::Column, row: usize, f: &AsuFormat) -> String {
-    render_cell_opt(Some(col), row, f, None)
 }
 
 /// Type-row width: one `-` per column position (`-;----;---`).
@@ -744,8 +741,7 @@ mod tests {
     fn asu_row_matches_php_quirks() {
         // Column order mirrors the PHP SQL: dup, ra, dec, ra_err, dec_err,
         // epoch, pmra, pmdec, pmra_err, pmdec_err, g, e_g, bp, e_bp, rp, e_rp.
-        let col = |v: f64| crate::io::Column::F64(vec![v]);
-        let cols = [
+        let col = |v: f64| crate::io::Column::F64(vec![v]);        let cols = [
             col(0.0),
             col(92.209_687_889_19),
             col(24.03464069539),
@@ -804,7 +800,7 @@ mod tests {
         let row: Vec<String> = cols
             .iter()
             .zip(fmts.iter())
-            .map(|(c, f)| render_cell(c, 0, f))
+            .map(|(c, f)| render_cell_opt(Some(c), 0, f, None))
             .collect();
         let got = row.join(";");
         let want = "0;092.20968788919;+24.03464069539; 0.0901; 0.0839;2015.5;    1.499;   -1.937; 0.173; 0.140;16.9091;0.0013;17.3428;0.0246;16.2143;0.0089";
@@ -894,8 +890,8 @@ mod tests {
             "missing Epoch with constant renders via the number format"
         );
         assert_eq!(render_cell_opt(None, 0, &f, None), "         ", "blank without constant");
-        assert_eq!(render_cell(&col, 0, &f), "         "); // NaN -> 9 spaces
-        assert_eq!(render_cell(&col, 1, &f), "         "); // < -90 -> 9 spaces
-        assert_eq!(render_cell(&col, 2, &f), "    5.500"); // right-aligned
+        assert_eq!(render_cell_opt(Some(&col), 0, &f, None), "         "); // NaN -> 9 spaces
+        assert_eq!(render_cell_opt(Some(&col), 1, &f, None), "         "); // < -90 -> 9 spaces
+        assert_eq!(render_cell_opt(Some(&col), 2, &f, None), "    5.500"); // right-aligned
     }
 }

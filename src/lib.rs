@@ -7,7 +7,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+static DECODED_BUDGET: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
+fn decoded_budget_cell() -> &'static Mutex<Option<usize>> {
+    DECODED_BUDGET.get_or_init(|| Mutex::new(None))
+}
 
 use axum::body::Body;
 use axum::extract::{Path as AxPath, Query, State};
@@ -114,6 +119,18 @@ pub struct ServiceSection {
     /// Concurrent workers for `/catalogue` streaming (None = 4; 0 → 4).
     #[serde(default)]
     pub concurrency: Option<usize>,
+    /// File-pool byte budget in **GiB** (memory state of the whole HDF5
+    /// data files; the pool keeps most-recently-used files resident).  See
+    /// plan PLAN_20261206100000 — defaults to the library's 1.5 GB; set
+    /// explicitly (e.g. 512) on big-memory hosts so hot catalogs stay
+    /// fully resident.
+    #[serde(default)]
+    pub cache_pool_gib: Option<f64>,
+    /// Trixel-cache (decoded rows) byte budget in **GiB**; defaults to the
+    /// library's 300 MB.  This is the layer that makes repeat queries
+    /// millisecond-fast; size it to cover the active sky regions.
+    #[serde(default)]
+    pub cache_decoded_gib: Option<f64>,
 }
 
 fn default_negative_one() -> i64 {
@@ -218,6 +235,24 @@ pub fn validate_config(mut cfg: ServerConfig) -> Result<ServerConfig, String> {
 /// `vizier_path` = the fixed companion spec file (`vizier.toml`, next to
 /// `server.toml`); `None` is only used by tests.
 pub fn build_state(cfg: ServerConfig, vizier_path: Option<&Path>) -> Result<AppState, String> {
+    // Cache budgets must be in place before any query touches the pool or
+    // the trixel caches (static init happens on first pooled access).
+    if let Some(gib) = cfg.service.cache_pool_gib {
+        let b = (gib.max(0.0625) * 1024.0 * 1024.0 * 1024.0) as u64;
+        let applied = io::set_pool_budget_bytes(b);
+        eprintln!(
+            "cache: file-pool budget set to {} GiB ({} bytes)",
+            b >> 30,
+            applied
+        );
+    }
+    if let Some(gib) = cfg.service.cache_decoded_gib {
+        let b = (gib.max(0.0625) * 1024.0 * 1024.0 * 1024.0) as usize;
+        if b > 0 {
+            eprintln!("cache: trikel cache budget set to {} GiB", b >> 30);
+            *decoded_budget_cell().lock().unwrap() = Some(b);
+        }
+    }
     let mut catalogs = HashMap::new();
     for entry in &cfg.catalog {
         let cat = crate::Catalog::open_with_base(&entry.root, dir_of(entry), base_of(entry));
@@ -230,7 +265,8 @@ pub fn build_state(cfg: ServerConfig, vizier_path: Option<&Path>) -> Result<AppS
         // Row budget tuned for the service: the default 1e6 rows x ~105 f64
         // columns would pin ~800 MB; 600k rows caps ~300 MB while still
         // holding the full 5deg GSPC cone (1508 trixels x ~315 rows).
-        cat.set_trixel_cache_capacity(4096, 600_000);
+        let decoded_bytes = decoded_budget_cell().lock().unwrap().unwrap_or(300_000_000);
+        cat.set_trixel_cache_capacity(4096, decoded_bytes);
         let trixel_cache = cat.trikel_cache_handle();
         let n = index.len();
         catalogs.insert(
