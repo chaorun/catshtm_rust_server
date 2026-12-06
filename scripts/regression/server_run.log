@@ -1,9 +1,0 @@
-loaded catalog gaia_gspc (699048 trixels)
-loaded catalog gaia_ref106 (699048 trixels)
-loaded catalog gaiadr3 (699048 trixels)
-loaded catalog ps1strm (699048 trixels)
-loaded catalog gaiadr4 (699048 trixels)
-catshtm_server listening on 172.20.2.20:8888
-loaded vizier spec for gaia_gspc
-loaded vizier spec for gaiadr3
-loaded vizier spec for gaiadr4
