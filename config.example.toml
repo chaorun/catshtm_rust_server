@@ -58,3 +58,11 @@ name = "gaia_gspc"
 root = "/data/nas/Catalogues/catsHTM"
 dir = "GAIADR3GSPC"
 base = "GAIADR3GSPC"          # local-disk copies often use GAIAREF105 here
+#
+# Cache budgets (optional; GiB).  Defaults 1.5 (pool) / 0.3 (decoded cache):
+# the historically validated behaviour.  Set explicitly on big-memory hosts:
+# cache_pool_gib covers whole-HDF5-file memory states (e.g. 200 covers
+# GAIADR4's 183 GB entirely); cache_decoded_gib covers decoded rows — the
+# layer that makes repeat queries millisecond-fast.
+# cache_pool_gib      = 200
+# cache_decoded_gib   = 60
