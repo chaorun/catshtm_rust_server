@@ -1,0 +1,72 @@
+{
+  "base_url": "http://172.20.2.20:8888",
+  "catalogs": {
+    "gaia_gspc":   { "status": 200, "bytes": 3051 },
+    "gaia_ref106": { "status": 200, "bytes": 2784 },
+    "gaiadr3":     { "status": 200, "bytes": 5541 },
+    "gaiadr4":     { "status": 200, "bytes": 5968 },
+    "ps1strm":     { "status": 200, "bytes": 48879 }
+  },
+  "asu": {
+    "I/345/gaia2":    { "status": 200, "bytes_min": 1600, "bytes_max": 1700,
+      "row_prefix": "0;", "must_contain": ["2016.0"] },
+    "I/355/gaiadr3":  { "status": 200, "bytes_min": 1300, "bytes_max": 1500,
+      "row_prefix": " ;", "must_contain": [] },
+    "I/355/gaiadr4":  { "status": 200, "bytes_min": 1200, "bytes_max": 1500,
+      "row_prefix": "0;", "must_contain": ["2017.5"] }
+  },
+  "replay_5deg": {
+    "catalog": "gaia_gspc",
+    "bytes": 40663196,
+    "second_query_time_s_max": 2.0,
+    "second_query_time_s_baseline": 0.054
+  },
+  "lat_matrix": {
+    "comment": "bytes are exact (data-deterministic); time is informational",
+    "rows": [
+      { "glat": 0,  "radius_arcmin": 10,   "ra": 266.4049883, "dec": -28.9361778, "bytes": 3452267,    "time_s": 0.447 },
+      { "glat": 0,  "radius_arcmin": 15,   "ra": 290.8291369, "dec": 15.1423676,  "bytes": 10756566,   "time_s": 0.491 },
+      { "glat": 0,  "radius_arcmin": 30,   "ra": 330.0035390, "dec": 55.0498653,  "bytes": 38029572,   "time_s": 0.625 },
+      { "glat": 0,  "radius_arcmin": 60,   "ra": 61.1170674,  "dec": 52.4201861,  "bytes": 67796545,   "time_s": 0.643 },
+      { "glat": 0,  "radius_arcmin": 120,  "ra": 96.8822921,  "dec": 11.4886197,  "bytes": 269140813,  "time_s": 1.370 },
+      { "glat": 0,  "radius_arcmin": 180,  "ra": 121.8661880, "dec": -32.4424569, "bytes": 1386614910, "time_s": 6.086 },
+      { "glat": 0,  "radius_arcmin": 300,  "ra": 186.4508311, "dec": -62.7257268, "bytes": 12940566341,"time_s": 47.975 },
+      { "glat": 30, "radius_arcmin": 10,   "ra": 261.1812795, "dec": 27.0143501,  "bytes": 590000,     "time_s": 1.514 },
+      { "glat": 30, "radius_arcmin": 15,   "ra": 269.3115845, "dec": 69.6903403,  "bytes": 724620,     "time_s": 0.029 },
+      { "glat": 30, "radius_arcmin": 30,   "ra": 116.1866110, "dec": 66.1094813,  "bytes": 2430418,    "time_s": 0.030 },
+      { "glat": 30, "radius_arcmin": 60,   "ra": 125.7637742, "dec": 23.6082540,  "bytes": 8943032,    "time_s": 0.100 },
+      { "glat": 30, "radius_arcmin": 120,  "ra": 147.5259975, "dec": -13.6853320, "bytes": 41006457,   "time_s": 0.187 },
+      { "glat": 30, "radius_arcmin": 180,  "ra": 189.8385700, "dec": -32.8029483, "bytes": 165794381,  "time_s": 0.633 },
+      { "glat": 30, "radius_arcmin": 300,  "ra": 240.6339892, "dec": -11.0124072, "bytes": 618658945,  "time_s": 2.464 },
+      { "glat": 60, "radius_arcmin": 10,   "ra": 212.0170685, "dec": 53.5831291,  "bytes": 124730,     "time_s": 0.065 },
+      { "glat": 60, "radius_arcmin": 15,   "ra": 171.0205676, "dec": 52.2927218,  "bytes": 271584,     "time_s": 0.008 },
+      { "glat": 60, "radius_arcmin": 30,   "ra": 158.7581133, "dec": 29.6354809,  "bytes": 983315,     "time_s": 0.035 },
+      { "glat": 60, "radius_arcmin": 60,   "ra": 169.1437211, "dec": 7.2770570,   "bytes": 4544676,    "time_s": 0.054 },
+      { "glat": 60, "radius_arcmin": 120,  "ra": 191.3921948, "dec": -2.8383318,  "bytes": 25588839,   "time_s": 0.123 },
+      { "glat": 60, "radius_arcmin": 180,  "ra": 217.9884193, "dec": 8.7994314,   "bytes": 60308192,   "time_s": 0.286 },
+      { "glat": 60, "radius_arcmin": 300,  "ra": 227.0401310, "dec": 31.7020941,  "bytes": 158223559,  "time_s": 0.627 },
+      { "glat": 85, "radius_arcmin": 10,   "ra": 190.1918546, "dec": 31.5552139,  "bytes": 91084,      "time_s": 0.006 },
+      { "glat": 85, "radius_arcmin": 15,   "ra": 187.3315661, "dec": 28.1387100,  "bytes": 234678,     "time_s": 0.007 },
+      { "glat": 85, "radius_arcmin": 30,   "ra": 188.4920183, "dec": 24.0474936,  "bytes": 987576,     "time_s": 0.013 },
+      { "glat": 85, "radius_arcmin": 60,   "ra": 192.5837323, "dec": 22.1345327,  "bytes": 3973667,    "time_s": 0.056 },
+      { "glat": 85, "radius_arcmin": 120,  "ra": 197.4644130, "dec": 24.3355424,  "bytes": 16950558,   "time_s": 0.115 },
+      { "glat": 85, "radius_arcmin": 180,  "ra": 198.2991474, "dec": 28.4906498,  "bytes": 38608850,   "time_s": 0.189 },
+      { "glat": 85, "radius_arcmin": 300,  "ra": 195.1473349, "dec": 31.7144321,  "bytes": 103418752,  "time_s": 0.405 }
+    ]
+  },
+  "scamp": {
+    "bin_dr3": "/opt/bin/scamp",
+    "bin_dr4": "/Users/chaorun/Downloads/MIMOCLAS/.openclaw/tmp/scamp_extract/scamp-master/src/scamp",
+    "tests_dir": "/Users/chaorun/Downloads/MIMOCLAS/.openclaw/tmp/scamp_extract/scamp-master/tests",
+    "ref_server": "172.20.2.20:8888",
+    "detection_cats": [
+      "extra/744331p.cat", "extra/744332p.cat", "extra/744333p.cat", "extra/744334p.cat"
+    ],
+    "runs": [
+      { "astref": "GAIA-DR3", "conf": "scamp_dr3_regression.conf", "xml": "scamp_dr3_regression.xml",
+        "ndets_reference": 2333, "ndets_reference_highsn": 2057 },
+      { "astref": "GAIA-DR4", "conf": "scamp_dr4_regression.conf", "xml": "scamp_dr4_regression.xml",
+        "ndets_reference": 2490, "ndets_reference_highsn": 2108 }
+    ]
+  }
+}
