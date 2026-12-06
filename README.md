@@ -21,7 +21,7 @@ Requires the rust toolchain and the sibling core checkout
 
 需要 Rust 工具链与同级的 core 检出(`../catshtm-rs`,其 `fixtures/` 被集成测试使用)。
 
-## Configure — 配置(`server.toml`)
+## Configure — 配置(`server.toml` + `vizier.toml`)
 
 ```toml
 [service]
@@ -31,12 +31,29 @@ max_results = -1              # -1 = no cap (scientific default); N >= 0 = row l
 max_response_megabytes = -1   # -1 = no cap; N >= 0 = raw-body cap in SI MB (row-aligned)
                               # -1 = 不截断;N >= 0 = 响应原始体积上限(SI MB,行边界对齐)
 max_radius_deg = 5.0          # cap on the query radius (degrees)  检索半径上限(度)
+concurrency = 4               # parallel workers per cone query  每次锥查的并行 worker
+
+# cache budgets — GiB, optional; defaults = the historically validated
+# behaviour (1.5 GB file pool / 0.3 GB decoded cache).  Raise explicitly on
+# big-memory hosts: pool covers whole-HDF5-file memory states (GAIADR4 =
+# 183 GB), decoded is the layer that makes repeat queries millisecond-fast.
+# 缓存预算(GiB,可选;默认 = 已验证行为 1.5 GB 文件池 / 0.3 GB 解码缓存)。
+# 大内存宿主显式调大:pool 覆盖整个 HDF5 文件的内存态(GAIADR4 = 183 GB),
+# decoded 是让重复查询达到毫秒级的那一层。
+# cache_pool_gib    = 200
+# cache_decoded_gib = 60
 
 [[catalog]]
 name = "gaia_gspc"
 root = "/data/nas/Catalogues/catsHTM"
 dir = "GAIADR3GSPC"           # optional; defaults to name  可选,默认=name
 base = "GAIADR3GSPC"          # optional; defaults to name  可选,默认=name
+
+# ASU/VizieR specs live in the fixed companion file vizier.toml (one
+# [[vizier_spec]] per catalog with its column mapping + header template;
+# see SCAMP_HOWTO.md).  SCAMP clients address a spec by table_name.
+# ASU/VizieR 规格在固定的伴生文件 vizier.toml(每星表一个 [[vizier_spec]],
+# 列映射+表头模板;见 SCAMP_HOWTO.md)。SCAMP 以 table_name 寻址。
 ```
 
 ## Endpoints — 端点
@@ -188,3 +205,12 @@ scope for this intranet tool by design).
 * 同批检测源(官方 MegaCam LDAC 样例)三方对照:
   DR1-FILE 基线 1587 < DR3 2330/2333 < **DR4 2490**,σ 全部在
   官方判据线(<0.097″)内。
+* **Cache budgets**(SCAMP 实走验证):`cache_pool_gib=300` /
+  `cache_decoded_gib=60` on the big-memory host → GAIADR4 5° replay
+  **0.713 → 0.177 s(663 MB/s)** and galactic-plane 5°(12.9 GB)
+  **37.2 → 22.5 s(575 MB/s)**;VmRSS 30.4 GB resident, zero delta across
+  replays.
+* **Engine regression suite**(`scripts/regression/`):drives
+  `catshtm_query` (static CLI) directly over the five catalogs and the
+  28-point galactic-latitude matrix — nrows anchors, zero HTTP/service
+  dependency (`762d666`).
