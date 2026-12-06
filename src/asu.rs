@@ -104,8 +104,7 @@ impl Default for AsuFormat {
     }
 }
 
-/// Per-catalog ASU spec (see `vizier.toml` next to `server.toml`).
-#[derive(Debug, Clone, Deserialize)]
+/// Per-catalog ASU spec (see `vizier.toml` next to `server.toml`).#[derive(Debug, Clone, Deserialize)]
 pub struct VizierSpec {
     /// Catalog name from the server's `[[catalog]]` list.
     pub catalog: String,

@@ -117,6 +117,31 @@ impl Column {
         }
     }
 
+    /// Approximate in-memory byte cost of this column (rows × element width;
+    /// text columns use stored-capacity accounting via `String` overhead).
+    pub fn approx_bytes(&self) -> usize {
+        macro_rules! numeric {
+            ($v:expr, $t:ty) => {
+                $v.len() * std::mem::size_of::<$t>()
+            };
+        }
+        match self {
+            Column::F64(v) => numeric!(v, f64),
+            Column::F32(v) => numeric!(v, f32),
+            Column::I64(v) => numeric!(v, i64),
+            Column::I32(v) => numeric!(v, i32),
+            Column::I16(v) => numeric!(v, i16),
+            Column::I8(v) => numeric!(v, i8),
+            Column::U64(v) => numeric!(v, u64),
+            Column::U32(v) => numeric!(v, u32),
+            Column::U16(v) => numeric!(v, u16),
+            Column::U8(v) => numeric!(v, u8),
+            Column::Text(v) => {
+                v.iter().map(|s| s.len() + std::mem::size_of::<String>()).sum()
+            }
+        }
+    }
+
     /// One row's text value (`None` for numeric columns) — the string-side
     /// twin of [`Column::real_row`].
     pub fn text_row(&self, i: usize) -> Option<&str> {
@@ -279,6 +304,18 @@ impl Table {
     /// Number of rows (0 when empty).
     pub fn nrows(&self) -> usize {
         self.columns.iter().map(Column::len).max().unwrap_or(0)
+    }
+
+    /// Approximate in-memory byte cost (Σ column bytes + header strings).
+    pub fn approx_bytes(&self) -> usize {
+        let data: usize = self.columns.iter().map(Column::approx_bytes).sum();
+        let head: usize = self
+            .names
+            .iter()
+            .chain(self.units.iter())
+            .map(|s| s.len() + std::mem::size_of::<String>())
+            .sum();
+        data + head
     }
 
     /// Number of columns.
@@ -1312,10 +1349,35 @@ struct FilePool {
 
 /// Pool byte budget: trixel files range from ~0.3 MB (2-亿-row GSPC) to
 /// ~11 MB (8-亿-row NAS tables), so a naive *entry-count* cap could explode
-/// memory on large catalogs; cap pooled bytes instead.  Overridable via
+/// memory on large catalogs; cap pooled bytes instead.  Settables through
+/// [`pool_budget_bytes`] (called at startup before the first access) and
 /// `CATA_POOL_BYTES` (clamped to 64 MB ..= 32 GB).
 const FILE_POOL_BYTES: u64 = 1_500_000_000;
-const FILE_POOL_MAX_ENTRIES: usize = 4096;
+/// Hard entry ceiling: guards against pathological many-tiny-file trees.
+/// The byte budget remains the primary constraint.
+const FILE_POOL_MAX_ENTRIES: usize = 16_384;
+
+static POOL_BUDGET_BYTES: AtomicU64 = AtomicU64::new(FILE_POOL_BYTES);
+
+/// File-pool byte budget currently in effect (read again after a
+/// `set_pool_budget_bytes` call).
+pub fn pool_budget_bytes() -> u64 {
+    POOL_BUDGET_BYTES.load(Ordering::Relaxed)
+}
+
+/// Set the file-pool byte budget **before the first pooled access** (each
+/// process may only initialize the pool once).  Later calls are no-ops and
+/// return the budget in effect.  Clamped to 64 MB ..= 1 TiB.
+pub fn set_pool_budget_bytes(bytes: u64) -> u64 {
+    POOL_BUDGET_BYTES
+        .compare_exchange(
+            FILE_POOL_BYTES,
+            bytes.clamp(64_000_000, 1 << 40),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        )
+        .unwrap_or_else(|cur| cur)
+}
 
 static FILE_POOL: OnceLock<Mutex<FilePool>> = OnceLock::new();
 
@@ -1339,8 +1401,7 @@ impl FilePool {
         self.order.push(path.to_path_buf());
         self.bytes += len;
         // LRU eviction by byte budget (and a hard entry ceiling).
-        while (self.bytes > self.budget || self.order.len() > FILE_POOL_MAX_ENTRIES)
-            && self.order.len() > 1
+        while (self.bytes > self.budget || self.order.len() > FILE_POOL_MAX_ENTRIES)            && self.order.len() > 1
         {
             let oldest = self.order.remove(0);
             if let Some(entry) = self.map.remove(&oldest) {
@@ -1365,11 +1426,7 @@ pub fn cached_file(path: &Path) -> Result<Option<Arc<Mutex<PoolEntry>>>> {
             map: HashMap::new(),
             order: Vec::new(),
             bytes: 0,
-            budget: std::env::var("CATA_POOL_BYTES")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(|v| v.clamp(64_000_000, 32_000_000_000))
-                .unwrap_or(FILE_POOL_BYTES),
+            budget: POOL_BUDGET_BYTES.load(Ordering::Relaxed),
         })
     });
     let handle = pool

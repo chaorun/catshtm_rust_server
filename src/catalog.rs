@@ -140,13 +140,19 @@ pub struct Catalog {
 }
 
 /// LRU cache of loaded trixel tables (shared by worker `Catalog`s).
+///
+/// The eviction budget is in **bytes** (`approx_bytes` of each cached table),
+/// not rows: catalogs differ by >3× in row width (GSPC 105 fat columns vs
+/// GAIADR4's 139 B), so a row-count budget would be meaningless across tables.
 #[derive(Debug, Default)]
 pub struct TrixelCache {
     entries: std::collections::HashMap<usize, TrixelCacheEntry>,
     tick: u64,
     capacity: usize,
-    row_budget: usize,
-    rows: usize,
+    /// Eviction budget (bytes of cached tables).
+    byte_budget: usize,
+    /// Sum of cached `table.approx_bytes()`.
+    bytes: usize,
 }
 
 #[derive(Debug)]
@@ -167,18 +173,18 @@ impl TrixelCache {
     }
 
     fn insert(&mut self, id: usize, entry: TrixelCacheEntry) {
-        if self.capacity == 0 {
+        if self.capacity == 0 || self.byte_budget == 0 {
             return;
         }
-        let rows = entry.table.nrows();
-        if rows > self.row_budget {
+        let tbytes = entry.table.approx_bytes();
+        if tbytes > self.byte_budget {
             return; // never cache a trixel larger than the whole budget
         }
         if let Some(old) = self.entries.insert(id, entry) {
-            self.rows -= old.table.nrows();
+            self.bytes -= old.table.approx_bytes();
         }
-        self.rows += rows;
-        while self.entries.len() > self.capacity || self.rows > self.row_budget {
+        self.bytes += tbytes;
+        while self.entries.len() > self.capacity || self.bytes > self.byte_budget {
             let oldest = self
                 .entries
                 .iter()
@@ -187,7 +193,7 @@ impl TrixelCache {
             match oldest {
                 Some(k) => {
                     if let Some(old) = self.entries.remove(&k) {
-                        self.rows -= old.table.nrows();
+                        self.bytes -= old.table.approx_bytes();
                     }
                 }
                 None => break,
@@ -226,8 +232,10 @@ impl Catalog {
                 entries: std::collections::HashMap::new(),
                 tick: 0,
                 capacity: 4096,
-                row_budget: 1_000_000,
-                rows: 0,
+                // ~300 MB default: matches the historical 600k-row budget on
+                // the wide GSPC tables while being meaningful for narrow ones.
+                byte_budget: 300_000_000,
+                bytes: 0,
             })),
         }
     }
@@ -270,13 +278,14 @@ impl Catalog {
         self.trixel_cache.clone()
     }
 
-    /// Set the trixel-table LRU cache capacity in entries and rows
-    /// (0 entries disables caching).  The cache never holds more than
-    /// `capacity` tables or `row_budget` rows in total.
-    pub fn set_trixel_cache_capacity(&self, capacity: usize, row_budget: usize) {
+    /// Set the trixel-table LRU cache capacity in entries and **bytes**
+    /// (`approx_bytes` of cached tables; 0 entries or 0 bytes disables
+    /// caching).  The cache never holds more than `capacity` tables or
+    /// `byte_budget` bytes in total.
+    pub fn set_trixel_cache_capacity(&self, capacity: usize, byte_budget: usize) {
         let mut cache = self.trixel_cache.lock().unwrap();
         cache.capacity = capacity;
-        cache.row_budget = row_budget;
+        cache.byte_budget = byte_budget;
     }
 
     /// Drop all cached trixel tables.
