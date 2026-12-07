@@ -198,7 +198,7 @@ scope for this intranet tool by design).
 
 * `GAIA-DR3` 档:`AstromNDets_Reference = 2333`(HighSN 2057),
   σ_ref ≈ 0.083″,QUERY_STATUS OK,exit 0 —— 与部署于
-  另一主机的 PHP+PostgreSQL 基线**逐位一致**(2330/2055,
+  `172.20.2.20:80` 的 PHP+PostgreSQL 基线**逐位一致**(2330/2055,
   Δ0.13% 为两份 DR3 数据集的边缘差)。
 * `GAIA-DR4` 档(patch 新增):`AstromNDets_Reference = 2490`
   (HighSN 2108)—— DR4 精度提升使有效参考多于 DR3。
