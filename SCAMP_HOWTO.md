@@ -1,5 +1,10 @@
 # SCAMP GAIA-DR4 支持改造指南(HOWTO)
 
+> 适用对象:SCAMP **2.13.x**(astromatic)。**SCAMP ≥ 2.15.1dev 已内置
+> GAIA-DR4 档,无需本 patch**——2026-12 实测:2.15.1dev +
+> `-ASTREF_CATALOG GAIA-DR4` 对 ASU 兼容端点(`str.nddc.pmo.ac.cn`,
+> PMO 数据发布服务)直接跑通,5559 个 DR4 参考星、astrometric 解算
+> σ≈0.10″、All done 3s。
 > 适用对象:SCAMP(astromatic)2.13.x;目标:让 SCAMP 以
 > `ASTREF_CATALOG GAIA-DR4` 直接消费 **本地 catsHTM 后端**(catshtm_server
 > 的 ASU/VizieR 端点),同时修复 SCAMP 自身一个影响所有 GAIA 后表的
