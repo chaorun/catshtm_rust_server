@@ -1,7 +1,8 @@
 #!/bin/bash
 # Cold-start probe: server already running (8888); every query uses a
 # different sky region (uncached trixels + page cache miss on first touch).
-BASE=http://172.20.2.20:8888
+# Target ASU endpoint: override with TS_URL=http://<server>:<port>
+BASE="${TS_URL:?set TS_URL=http://<server>:<port> first}"
 CAT=gaiadr4
 
 printf "glat\tradius\thttp\ttime_s\tbytes\n"
